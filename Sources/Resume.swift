@@ -67,7 +67,7 @@ extension Controller {
     let cover = NSView(frame: win.contentLayoutRect)
     cover.wantsLayer = true
     cover.layer?.backgroundColor = NSColor.black.cgColor
-    let label = NSTextField(labelWithString: "Reconnecting…")
+    let label = NSTextField(labelWithString: NSLocalizedString("Reconnecting…", comment: ""))
     label.textColor = .lightGray
     label.font = .systemFont(ofSize: 17, weight: .medium)
     label.translatesAutoresizingMaskIntoConstraints = false

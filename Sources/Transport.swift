@@ -15,7 +15,7 @@ enum Fault: String, Error, LocalizedError {
   case invalid = "The received data failed validation. Start a new session."
   case unavailable = "This Mac couldn’t allocate the display buffers."
   case busy = "Another session is already listening."
-  var errorDescription: String? { rawValue }
+  var errorDescription: String? { NSLocalizedString(rawValue, comment: "Connection error") }
 }
 
 func randomData(_ count: Int) -> Data {

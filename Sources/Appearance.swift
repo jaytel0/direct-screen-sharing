@@ -10,7 +10,7 @@ enum DockIcon: String, CaseIterable {
 
   var title: String {
     switch self {
-    case .original: "Original"
+    case .original: NSLocalizedString("Original", comment: "")
     case .studioDisplay: "Studio Display"
     case .macMini: "Mac mini"
     case .iMac, .macBook: rawValue

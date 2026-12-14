@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
+<key>CFBundleDevelopmentRegion</key><string>en</string>
 <key>CFBundleName</key><string>Direct Screen Sharing</string>
 <key>CFBundleDisplayName</key><string>Direct Screen Sharing</string>
 <key>CFBundleExecutable</key><string>DirectScreenSharing</string>

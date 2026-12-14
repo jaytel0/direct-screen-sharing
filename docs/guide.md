@@ -74,3 +74,9 @@ open build
 The first build downloads a pinned, checksum-verified copy of [Sparkle](https://sparkle-project.org/). Local builds use ad hoc signing with automatic updates disabled. Run `make benchmark` to compare 100 synthetic 5K window moves with the earlier codec, or `make test-update` to test installation on a disposable app.
 
 [Publishing instructions](../Release/README.md) · [MIT license](../LICENSE)
+
+### App language and local builds
+
+Choose English or Simplified Chinese for Direct Screen Sharing in System Settings → General → Language & Region → Applications, then reopen the app. macOS provides its own permission dialogs.
+
+A rebuilt ad hoc copy can have a different code signature even at the same path. If a permission appears enabled but the app still requests it, quit duplicate copies, confirm which build is running and review its entry in Privacy & Security. Re-add that specific app if necessary, then quit and reopen it. Avoid resetting unrelated apps or deleting pairing data.

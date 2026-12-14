@@ -34,7 +34,8 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
   deinit { packed?.deallocate() }
   func run() {
     guard display != 0 else {
-      report(self.session, "macOS could not create the virtual display.")
+      report(
+        self.session, NSLocalizedString("macOS could not create the virtual display.", comment: ""))
       return
     }
     Task { @MainActor in
@@ -64,7 +65,10 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
       }
       guard FrameRate.time < deadline else {
         report(
-          session, "The 5K Retina mode is unavailable. Close other virtual displays and try again.")
+          session,
+          NSLocalizedString(
+            "The 5K Retina mode is unavailable. Close other virtual displays and try again.",
+            comment: ""))
         return nil
       }
       try await Task.sleep(nanoseconds: 50_000_000)
@@ -104,7 +108,11 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
       }
       return
     }
-    report(self.session, "Stream stopped: \(error)")
+    report(
+      self.session,
+      String(
+        format: NSLocalizedString("Stream stopped: %@", comment: "Remote Mac or error"),
+        String(describing: error)))
   }
   func stream(
     _ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType
@@ -120,7 +128,7 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
     if status == SCFrameStatus.stopped.rawValue {
       // Let the delegate distinguish an intentional stop from an interruption.
       DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [session] in
-        report(session, "Screen capture stopped.")
+        report(session, NSLocalizedString("Screen capture stopped.", comment: ""))
       }
       return
     }

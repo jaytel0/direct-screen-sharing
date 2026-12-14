@@ -14,10 +14,11 @@ build/Tiles.o: Sources/Tiles.c Sources/Tiles.h Makefile
 build/sparkle/.verified: Scripts/sparkle.sh
 	bash Scripts/sparkle.sh
 
-build/app.stamp: build/Tiles.o build/sparkle/.verified Sources/* Info.plist Makefile Icon.swift Scripts/sign.sh $(DOCK_ICONS)
+build/app.stamp: build/Tiles.o build/sparkle/.verified Sources/* Resources/*.lproj/* Info.plist Makefile Icon.swift Scripts/sign.sh $(DOCK_ICONS)
 	@mkdir -p "$(APP)/Contents/MacOS" "$(APP)/Contents/Resources"
 	clang -target arm64-apple-macos14.0 -O2 -fobjc-arc -c Sources/Virtual.m -o build/Virtual.o
 	swiftc -target arm64-apple-macos14.0 -swift-version 5 -whole-module-optimization -O -import-objc-header Sources/Virtual.h Sources/*.swift build/Virtual.o build/Tiles.o $(SPARKLE) -o "$(APP)/Contents/MacOS/DirectScreenSharing"
+	cp -R Resources/*.lproj "$(APP)/Contents/Resources/"
 	cp Info.plist "$(APP)/Contents/"
 	swift Icon.swift
 	iconutil -c icns build/App.iconset -o "$(APP)/Contents/Resources/App.icns"
