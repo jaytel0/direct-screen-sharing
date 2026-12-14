@@ -74,3 +74,9 @@ open build
 The first build downloads a pinned, checksum-verified copy of [Sparkle](https://sparkle-project.org/). Local builds use ad hoc signing with automatic updates disabled. Run `make benchmark` to compare 100 synthetic 5K window moves with the earlier codec, or `make test-update` to test installation on a disposable app.
 
 [Publishing instructions](../Release/README.md) · [MIT license](../LICENSE)
+
+### Sending system shortcuts
+
+With a control session focused, use **Send to Secondary Mac** to switch apps (Option-Command-1) or open Spotlight (Option-Command-2) without granting additional access.
+
+For direct Command-Tab and Command-Space forwarding, enable **Forward System Shortcuts** on the Main Mac. This optional mode requires Accessibility access on the Main Mac. After granting access, refocus the viewer. macOS may reserve some shortcuts. While the control window has focus, the system hotkey mode affects other symbolic shortcuts too, except Universal Access shortcuts. Use Control-Command-F or the Window menu to leave full screen. Switching focus or disabling the option restores local handling.

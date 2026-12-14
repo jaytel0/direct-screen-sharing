@@ -141,6 +141,19 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     ).keyEquivalentModifierMask = [.command, .control]
     view.addItem(
       withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+    let shortcuts = submenu("Send to Secondary Mac")
+    let toggle = shortcuts.addItem(
+      withTitle: "Forward System Shortcuts", action: #selector(toggleShortcuts(_:)),
+      keyEquivalent: "")
+    toggle.target = self
+    toggle.state = UserDefaults.standard.bool(forKey: "forwardSystemShortcuts") ? .on : .off
+    shortcuts.addItem(.separator())
+    for (index, shortcut) in RemoteShortcut.list.enumerated() {
+      let item = shortcuts.addItem(
+        withTitle: shortcut.name, action: #selector(sendShortcut(_:)), keyEquivalent: "")
+      item.target = self
+      item.tag = index
+    }
     NSApp.mainMenu = bar
     window.title = "Direct Screen Sharing"
     window.isRestorable = false
@@ -429,7 +442,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
       if configuring && pairing != nil { window.makeKeyAndOrderFront(nil) }
     }
   }
-  func applicationDidBecomeActive(_ note: Notification) { refreshAccess() }
+  func applicationDidBecomeActive(_ note: Notification) {
+    refreshAccess()
+    viewer?.focusViewer()
+  }
+  func applicationDidResignActive(_ note: Notification) { viewer?.releaseFocus() }
   // A manual launch is also the way back into Settings with both icons hidden.
   // Keep login and update launches quiet.
   @MainActor private var userOpenedApp: Bool {
@@ -715,5 +732,26 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let app = NSApplication.shared
     app.delegate = Controller.shared
     app.run()
+  }
+}
+extension Controller {
+  @objc func toggleShortcuts(_ item: NSMenuItem) {
+    let enabled = item.state != .on
+    UserDefaults.standard.set(enabled, forKey: "forwardSystemShortcuts")
+    item.state = enabled ? .on : .off
+    if enabled {
+      _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+    }
+    viewer?.refreshShortcuts()
+  }
+
+  @objc func sendShortcut(_ item: NSMenuItem) {
+    guard let viewer, viewer.win.isKeyWindow, viewer.surface.canControl,
+      active === viewer.surface.session, RemoteShortcut.list.indices.contains(item.tag)
+    else {
+      NSSound.beep()
+      return
+    }
+    RemoteShortcut.list[item.tag].messages.forEach { viewer.surface.send($0) }
   }
 }
