@@ -445,11 +445,22 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     return reason != keyAELaunchedAsLogInItem && reason != keyAELaunchedAsServiceItem
   }
 
+  // Finder and Spotlight can also reopen a running app. Only the Dock
+  // should turn a forwarded click into a request to switch desktops.
+  @MainActor private var reopenedFromDock: Bool {
+    guard let event = NSAppleEventManager.shared().currentAppleEvent,
+      let pid = event.attributeDescriptor(forKeyword: keySenderPIDAttr)?.int32Value, pid > 0
+    else { return false }
+    return NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "com.apple.dock"
+  }
+
   func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool
   {
     if appearance.bothHidden {
       showSettings()
-    } else if appearance.showInDock, !waiting, host?.returnToMainMac() == true {
+    } else if appearance.showInDock, !waiting, let host, reopenedFromDock,
+      host.returnToMainMac()
+    {
       // Don't leave our own app focused on the shared desktop.
       DispatchQueue.main.async { self.restoreLocalApp() }
     } else {
