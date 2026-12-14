@@ -3,6 +3,7 @@ export MACOSX_DEPLOYMENT_TARGET = 14.0
 APP := build/bundle
 SPARKLE := -F build/sparkle -framework Sparkle -Xlinker -rpath -Xlinker @executable_path/../Frameworks
 CORE := Sources/Pairing.swift Sources/Role.swift Sources/Discovery.swift Sources/Transport.swift Sources/Frames.swift Sources/ScreenTiles.swift Sources/Input.swift Sources/Maintenance.swift
+DISPLAY := Sources/Performance.swift Sources/Presentation.swift
 DOCK_ICONS := $(addprefix Art/,StudioDisplay.png MacMini.png iMac.png MacBook.png)
 .PHONY: all test clean
 all: build/app.stamp
@@ -14,9 +15,12 @@ build/Tiles.o: Sources/Tiles.c Sources/Tiles.h Makefile
 build/sparkle/.verified: Scripts/sparkle.sh
 	bash Scripts/sparkle.sh
 
-build/app.stamp: build/Tiles.o build/sparkle/.verified Sources/* Info.plist Makefile Icon.swift Scripts/sign.sh $(DOCK_ICONS)
+build/Virtual.o: Sources/Virtual.m Sources/Virtual.h Sources/Tiles.h Makefile
+	@mkdir -p build
+	clang -target arm64-apple-macos14.0 -O2 -fobjc-arc -c $< -o $@
+
+build/app.stamp: build/Tiles.o build/Virtual.o build/sparkle/.verified Sources/* Info.plist Makefile Icon.swift Scripts/sign.sh $(DOCK_ICONS)
 	@mkdir -p "$(APP)/Contents/MacOS" "$(APP)/Contents/Resources"
-	clang -target arm64-apple-macos14.0 -O2 -fobjc-arc -c Sources/Virtual.m -o build/Virtual.o
 	swiftc -target arm64-apple-macos14.0 -swift-version 5 -whole-module-optimization -O -import-objc-header Sources/Virtual.h Sources/*.swift build/Virtual.o build/Tiles.o $(SPARKLE) -o "$(APP)/Contents/MacOS/DirectScreenSharing"
 	cp Info.plist "$(APP)/Contents/"
 	swift Icon.swift
@@ -41,9 +45,9 @@ build/app.stamp: build/Tiles.o build/sparkle/.verified Sources/* Info.plist Make
 test: build/Tests
 	build/Tests
 
-build/Tests: build/Tiles.o $(CORE) Sources/Appearance.swift Tests/*.swift $(DOCK_ICONS)
+build/Tests: build/Tiles.o $(CORE) $(DISPLAY) Sources/Appearance.swift Tests/*.swift $(DOCK_ICONS)
 	@mkdir -p build
-	swiftc -target arm64-apple-macos14.0 -swift-version 5 -whole-module-optimization -O -import-objc-header Sources/Tiles.h $(CORE) Sources/Appearance.swift build/Tiles.o Tests/*.swift -o $@
+	swiftc -target arm64-apple-macos14.0 -swift-version 5 -whole-module-optimization -O -import-objc-header Sources/Tiles.h $(CORE) $(DISPLAY) Sources/Appearance.swift build/Tiles.o Tests/*.swift -o $@
 
 clean:
 	rm -rf build
@@ -54,6 +58,17 @@ benchmark: build/Drag
 
 build/Drag: build/Tiles.o $(CORE) Benchmarks/Drag.swift
 	swiftc -target arm64-apple-macos14.0 -swift-version 5 -whole-module-optimization -O -import-objc-header Sources/Tiles.h $(CORE) build/Tiles.o Benchmarks/Drag.swift -o $@
+
+.PHONY: benchmark-display benchmark-capture
+HZ ?= 60
+benchmark-display: build/Display
+	build/Display $(HZ)
+
+benchmark-capture: build/Display
+	build/Display capture $(HZ)
+
+build/Display: build/Tiles.o build/Virtual.o $(CORE) $(DISPLAY) Benchmarks/Display.swift Benchmarks/Capture.swift
+	swiftc -target arm64-apple-macos14.0 -swift-version 5 -whole-module-optimization -O -import-objc-header Sources/Virtual.h $^ -o $@
 
 build/Verify: Release/Verify.swift
 	@mkdir -p build

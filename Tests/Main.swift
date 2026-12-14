@@ -171,6 +171,8 @@ func pixels() throws {
     try streamingTests()
     maintenanceTests()
     try tileTests()
+    try residualTests()
+    try displayBufferTests()
     try pixels()
     print("PASS lossless 5K, reuse, noise, last pixel, truncation and invalid lengths")
   }

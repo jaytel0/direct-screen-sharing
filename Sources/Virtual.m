@@ -33,8 +33,8 @@ CGDirectDisplayID makeDisplay(unsigned int refreshRate) {
     return display.displayID;
   display = nil;
   requestedRate = refreshRate;
-  if (!NSClassFromString(@"CGVirtualDisplayMode") ||
-      !NSClassFromString(@"CGVirtualDisplaySettings"))
+  Class modeClass = NSClassFromString(@"CGVirtualDisplayMode");
+  if (!modeClass || !NSClassFromString(@"CGVirtualDisplaySettings"))
     return 0;
   CGVirtualDisplayDescriptor *d =
       [NSClassFromString(@"CGVirtualDisplayDescriptor") new];
@@ -55,17 +55,17 @@ CGDirectDisplayID makeDisplay(unsigned int refreshRate) {
   CGVirtualDisplaySettings *settings =
       [NSClassFromString(@"CGVirtualDisplaySettings") new];
   settings.hiDPI = 1;
-  settings.modes = @[ [[NSClassFromString(@"CGVirtualDisplayMode") alloc]
-      initWithWidth:2560
-             height:1440
-        refreshRate:refreshRate] ];
-  if ([display applySettings:settings])
-    return display.displayID;
-  if (refreshRate != 60) {
-    settings.modes = @[ [[NSClassFromString(@"CGVirtualDisplayMode") alloc]
-        initWithWidth:2560
-               height:1440
-          refreshRate:60.0] ];
+  // Preserve 120 Hz if a faster capture mode is unavailable.
+  const unsigned int rates[] = {refreshRate, 120, 60};
+  for (size_t i = 0; i < sizeof(rates) / sizeof(rates[0]); ++i) {
+    if (i && rates[i] >= refreshRate)
+      continue;
+    CGVirtualDisplayMode *mode = [[modeClass alloc] initWithWidth:2560
+                                                           height:1440
+                                                      refreshRate:rates[i]];
+    if (!mode)
+      continue;
+    settings.modes = @[ mode ];
     if ([display applySettings:settings])
       return display.displayID;
   }

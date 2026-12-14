@@ -1,70 +1,141 @@
+import CoreVideo
+import IOSurface
 import Metal
-import OSLog
 import QuartzCore
 
-let shader = """
-  #include <metal_stdlib>
-  using namespace metal;
-  struct Raster { float4 position [[position]]; float2 uv; };
-  vertex Raster vs(uint index [[vertex_id]]) {
-   float2 uv=float2((index<<1)&2,index&2);
-   return {float4(uv*float2(2,-2)+float2(-1,1),0,1),uv};
+// The decode queue writes to one slot while the compositor or GPU reads
+// earlier ones. A slot is retained locally from acquisition through the last
+// draw. WindowServer may keep using an IOSurface after the commit returns.
+final class DisplayBuffer {
+  enum Storage {
+    case surface(IOSurface)
+    case metal(MTLBuffer, MTLTexture)
   }
-  fragment float4 fs(Raster r [[stage_in]],texture2d<float> source [[texture(0)]]) {
-   constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::linear);
-   return float4(source.sample(s,r.uv).rgb,1);
-  }
-  """
+  let storage: Storage
+  fileprivate let available = DispatchSemaphore(value: 1)
 
-// A slot cannot be overwritten while it is cached for a resize or referenced
-// by an unfinished GPU command. Superseded frames return their slot immediately.
-final class DisplayFrame {
-  let texture: MTLTexture
-  let number: Int
-  let ready = CACurrentMediaTime()
-  private let gate: DispatchSemaphore
-  init(_ texture: MTLTexture, number: Int, gate: DispatchSemaphore) {
-    self.texture = texture
-    self.number = number
-    self.gate = gate
+  init(device: MTLDevice?) throws {
+    if let device {
+      let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+        pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false)
+      descriptor.storageMode = .shared
+      descriptor.usage = .shaderRead
+      guard let b = device.makeBuffer(length: frameBytes, options: .storageModeShared),
+        let t = b.makeTexture(descriptor: descriptor, offset: 0, bytesPerRow: strideBytes)
+      else { throw Fault.unavailable }
+      storage = .metal(b, t)
+    } else {
+      guard
+        let surface = IOSurface(properties: [
+          .width: width, .height: height, .bytesPerRow: strideBytes, .bytesPerElement: 4,
+          .pixelFormat: kCVPixelFormatType_32BGRA,
+        ]), surface.bytesPerRow == strideBytes, surface.allocationSize >= frameBytes,
+        let p3 = CGColorSpace(name: CGColorSpace.displayP3)?.copyPropertyList()
+      else { throw Fault.unavailable }
+      IOSurfaceSetValue(surface, kIOSurfaceColorSpace, p3)
+      storage = .surface(surface)
+    }
   }
-  deinit { gate.signal() }
+
+  var pixels: UnsafeMutableRawBufferPointer {
+    switch storage {
+    case .surface(let s): return .init(start: s.baseAddress, count: frameBytes)
+    case .metal(let b, _): return .init(start: b.contents(), count: frameBytes)
+    }
+  }
+
+  func acquire() -> Bool {
+    guard available.wait(timeout: .now()) == .success else { return false }
+    if case .surface(let s) = storage, s.isInUse {
+      available.signal()
+      return false
+    }
+    return true
+  }
+
+  func write(referencing previous: DisplayBuffer? = nil, _ body: () throws -> Void) throws {
+    guard case .surface(let s) = storage else { return try body() }
+    guard s.lock(options: [], seed: nil) == 0 else { throw Fault.unavailable }
+    defer { s.unlock(options: [], seed: nil) }
+    guard case .surface(let old)? = previous?.storage else { return try body() }
+    guard old.lock(options: .readOnly, seed: nil) == 0 else { throw Fault.unavailable }
+    defer { old.unlock(options: .readOnly, seed: nil) }
+    try body()
+  }
+
+  // Only the reader acquires. Skip busy slots so one late compositor release
+  // doesn't hold up a newer frame. Never overwrite the delta reference.
+  static func next(in buffers: [DisplayBuffer], excluding previous: Int?) throws -> Int {
+    let start = (previous ?? -1) + 1
+    let deadline = FrameRate.time + 2
+    repeat {
+      for offset in buffers.indices {
+        let slot = (start + offset) % buffers.count
+        if slot != previous, buffers[slot].acquire() { return slot }
+      }
+      // WindowServer releases shared surfaces without a process-local signal.
+      // Yield only when the entire bounded pool is busy.
+      usleep(500)
+    } while FrameRate.time < deadline
+    throw Fault.unavailable
+  }
 }
 
-// AppKit only publishes layout changes. Neither a busy main thread nor a
-// blocking nextDrawable() should back up the other, or delay input events.
+final class DisplayFrame {
+  let buffer: DisplayBuffer
+  let ready = CACurrentMediaTime()
+  init(_ buffer: DisplayBuffer) {
+    self.buffer = buffer
+  }
+  deinit { buffer.available.signal() }
+}
+
+// On 60 Hz displays the decoded pixels are already in the format expected
+// by WindowServer. Let it composite them directly instead of waiting for a
+// Metal drawable and rendering another full 5K frame at every refresh.
 final class Presenter {
-  let layer = CAMetalLayer()
-  let gpu: MTLDevice
-  private let pipeline: MTLRenderPipelineState
-  private let commands: MTLCommandQueue
+  let layer: CALayer
+  private let content = CALayer()
+  private let metal: MetalOutput?
   private let rendering = DispatchQueue(label: "display.render", qos: .userInteractive)
   private let lock = NSLock()
   private var latest: DisplayFrame?
   private var viewport: MTLViewport?
   private var scheduled = false
   private var stopped = false
-  private let displayRate = FrameRate("Present")
-  private let presented: (Int, Double) -> Void
+  private let submitted = FrameRate("Surface commit")
 
-  init(presented: @escaping (Int, Double) -> Void) throws {
-    guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue()
-    else { throw Fault.unavailable }
-    gpu = device
-    commands = queue
-    self.presented = presented
-    layer.device = gpu
-    layer.pixelFormat = .bgra8Unorm
-    layer.colorspace = CGColorSpace(name: CGColorSpace.displayP3)
-    layer.maximumDrawableCount = 2
-    layer.displaySyncEnabled = true
-    layer.isOpaque = true
-    let library = try gpu.makeLibrary(source: shader, options: nil)
-    let descriptor = MTLRenderPipelineDescriptor()
-    descriptor.vertexFunction = library.makeFunction(name: "vs")
-    descriptor.fragmentFunction = library.makeFunction(name: "fs")
-    descriptor.colorAttachments[0].pixelFormat = layer.pixelFormat
-    pipeline = try gpu.makeRenderPipelineState(descriptor: descriptor)
+  init(refreshRate: Int) throws {
+    if refreshRate > 60 {
+      let output = try MetalOutput()
+      metal = output
+      layer = output.layer
+    } else {
+      metal = nil
+      layer = CALayer()
+      layer.isOpaque = true
+      layer.backgroundColor = CGColor(gray: 0, alpha: 1)
+      content.contentsGravity = .resizeAspect
+      content.isOpaque = true
+      content.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
+      layer.addSublayer(content)
+    }
+  }
+
+  func makeBuffers() throws -> [DisplayBuffer] {
+    try (0..<(metal == nil ? 5 : 4)).map { _ in try DisplayBuffer(device: metal?.gpu) }
+  }
+
+  func layout(size: CGSize, scale: CGFloat) {
+    layer.contentsScale = scale
+    if let metal {
+      metal.layer.drawableSize = size
+    } else {
+      CATransaction.begin()
+      CATransaction.setDisableActions(true)
+      content.frame = layer.bounds
+      CATransaction.commit()
+    }
   }
 
   func resize(_ viewport: MTLViewport?) {
@@ -96,7 +167,7 @@ final class Presenter {
   }
 
   private func draw() {
-    let drawable = layer.nextDrawable()
+    let drawable = metal?.layer.nextDrawable()
     // Pick the freshest frame *after* waiting for the display, not before.
     lock.lock()
     scheduled = false
@@ -105,105 +176,98 @@ final class Presenter {
       return
     }
     lock.unlock()
-    guard let drawable, let cmd = commands.makeCommandBuffer() else {
-      // A timeout during a Space transition must not lose the final update.
-      rendering.asyncAfter(deadline: .now() + 0.02) { [weak self] in
-        guard let self else { return }
-        self.lock.lock()
-        self.scheduleIfNeeded()
-        self.lock.unlock()
+    switch frame.buffer.storage {
+    case .surface(let surface):
+      CATransaction.begin()
+      CATransaction.setDisableActions(true)
+      content.contents = surface
+      CATransaction.commit()
+      CATransaction.flush()
+      // This measures handoff only. Presentation is measured independently
+      // with numbered frames and a ScreenCaptureKit readback in the benchmark.
+      submitted.mark(started: frame.ready)
+    case .metal(_, let texture):
+      if metal?.draw(frame, texture: texture, drawable: drawable, viewport: viewport) != true {
+        // A timeout during a Space transition must not lose the final update.
+        rendering.asyncAfter(deadline: .now() + 0.02) { [weak self] in
+          guard let self else { return }
+          self.lock.lock()
+          self.scheduleIfNeeded()
+          self.lock.unlock()
+        }
       }
-      return
     }
+  }
+}
+
+// For fast displays, keep Metal's independent presentation clock. On macOS
+// normal layer commits can be coalesced at 60 Hz even on a 120 Hz display.
+private final class MetalOutput {
+  private let displayRate = FrameRate("Present")
+  let layer = CAMetalLayer()
+  let gpu: MTLDevice
+  private let pipeline: MTLRenderPipelineState
+  private let commands: MTLCommandQueue
+
+  init() throws {
+    guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue()
+    else { throw Fault.unavailable }
+    gpu = device
+    commands = queue
+
+    layer.device = gpu
+    layer.pixelFormat = .bgra8Unorm
+    layer.colorspace = CGColorSpace(name: CGColorSpace.displayP3)
+    layer.maximumDrawableCount = 2
+    layer.displaySyncEnabled = true
+    layer.isOpaque = true
+    let library = try gpu.makeLibrary(source: shader, options: nil)
+    let descriptor = MTLRenderPipelineDescriptor()
+    descriptor.vertexFunction = library.makeFunction(name: "vs")
+    descriptor.fragmentFunction = library.makeFunction(name: "fs")
+    descriptor.colorAttachments[0].pixelFormat = layer.pixelFormat
+    pipeline = try gpu.makeRenderPipelineState(descriptor: descriptor)
+  }
+
+  func draw(
+    _ frame: DisplayFrame, texture: MTLTexture, drawable: CAMetalDrawable?,
+    viewport: MTLViewport
+  ) -> Bool {
+    guard let drawable, let cmd = commands.makeCommandBuffer() else { return false }
     let pass = MTLRenderPassDescriptor()
     pass.colorAttachments[0].texture = drawable.texture
     pass.colorAttachments[0].loadAction = .clear
     pass.colorAttachments[0].storeAction = .store
     pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1)
-    guard let enc = cmd.makeRenderCommandEncoder(descriptor: pass) else { return }
+    guard let enc = cmd.makeRenderCommandEncoder(descriptor: pass) else { return false }
     enc.setViewport(viewport)
     enc.setRenderPipelineState(pipeline)
-    enc.setFragmentTexture(frame.texture, index: 0)
+    enc.setFragmentTexture(texture, index: 0)
     enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
     enc.endEncoding()
     cmd.addCompletedHandler { [frame] _ in withExtendedLifetime(frame) {} }
-    let number = frame.number
     let ready = frame.ready
-    drawable.addPresentedHandler { [presented, displayRate] d in
+    drawable.addPresentedHandler { [displayRate] d in
       if d.presentedTime > 0 {
         displayRate.mark(at: d.presentedTime, started: ready)
-        presented(number, d.presentedTime)
       }
     }
     cmd.present(drawable)
     cmd.commit()
+    return true
   }
 }
 
-// This is the only video reader on the authenticated session. Decode all
-// deltas in order, even when presentation skips intermediate states.
-final class VideoReceiver {
-  private let session: Session
-  private let presenter: Presenter
-  private let events: DispatchQueue
-
-  init(session: Session, presenter: Presenter, events: DispatchQueue) {
-    self.session = session
-    self.presenter = presenter
-    self.events = events
+private let shader = """
+  #include <metal_stdlib>
+  using namespace metal;
+  struct Raster { float4 position [[position]]; float2 uv; };
+  vertex Raster vs(uint index [[vertex_id]]) {
+   float2 uv=float2((index<<1)&2,index&2);
+   return {float4(uv*float2(2,-2)+float2(-1,1),0,1),uv};
   }
-
-  func receive(firstImage: @escaping () -> Void) throws {
-    let descriptor = MTLTextureDescriptor.texture2DDescriptor(
-      pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false)
-    descriptor.storageMode = .shared
-    descriptor.usage = .shaderRead
-    let gpu = presenter.gpu
-    let buffers = try (0..<4).map { _ -> MTLBuffer in
-      guard let buffer = gpu.makeBuffer(length: frameBytes, options: .storageModeShared)
-      else { throw Fault.unavailable }
-      return buffer
-    }
-    defer { withExtendedLifetime(buffers) {} }
-    let textures = try buffers.map { buffer -> MTLTexture in
-      guard
-        let texture = buffer.makeTexture(
-          descriptor: descriptor, offset: 0, bytesPerRow: strideBytes)
-      else { throw Fault.unavailable }
-      return texture
-    }
-    let slots = buffers.map {
-      UnsafeMutableRawBufferPointer(start: $0.contents(), count: $0.length)
-    }
-    let tiles = session.tileRate != nil ? try TileDecoder(buffers: slots) : nil
-    let legacy = tiles == nil ? Decoder() : nil
-    let permits = buffers.map { _ in DispatchSemaphore(value: 1) }
-    var number = 0
-    let decodeRate = FrameRate("Decode")
-    while true {
-      try autoreleasepool {
-        let packet =
-          try tiles == nil ? session.receive(limit: frameBytes + bands * 4) : session.receiveFrame()
-        let slot = number % buffers.count
-        let start = FrameRate.time
-        let gate = permits[slot]
-        gate.wait()
-        if let tiles {
-          try tiles.decode(packet, into: slot)
-          events.async { [session] in
-            do { try session.send(Session.decoded) } catch {
-              report(session, error.localizedDescription)
-            }
-          }
-        } else if let legacy {
-          try legacy.decode(packet, into: buffers[slot].contents())
-        }
-        let frame = DisplayFrame(textures[slot], number: number, gate: gate)
-        decodeRate.mark(size: packet.count, started: start)
-        presenter.submit(frame)
-        if number == 0 { firstImage() }
-        number += 1
-      }
-    }
+  fragment float4 fs(Raster r [[stage_in]],texture2d<float> source [[texture(0)]]) {
+   constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::linear);
+   return float4(source.sample(s,r.uv).rgb,1);
   }
-}
+  """

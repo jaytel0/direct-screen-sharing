@@ -3,12 +3,28 @@ import CryptoKit
 import Foundation
 
 func streamingTests() throws {
-  let bits = Damage(rects: [CGRect(x: 127.75, y: 63.5, width: 0.5, height: 1)])
+  let start = CGRect(x: 127.75, y: 63.5, width: 0.5, height: 1)
+  let end = CGRect(x: 5119, y: 2879, width: 1, height: 1)
+  let bits = Damage(rects: [start])
   precondition(bits.rows.prefix(2).allSatisfy { $0 == 3 })
   precondition(Damage(rects: []).rows == Damage.full.rows)
   precondition(Damage(rects: [.infinite]).rows == Damage.full.rows)
   precondition(Damage(rects: [CGRect(x: -2, y: 5, width: 10, height: 10)]).rows == Damage.full.rows)
-  precondition(Damage(rects: [CGRect(x: 5119, y: 2879, width: 1, height: 1)]).rows.last == 1 << 39)
+  precondition(Damage(rects: [end]).rows.last == 1 << 39)
+  let rects = [start, end]
+  let attachments = NSMutableArray(array: rects.map { $0.dictionaryRepresentation })
+  let expected = Damage(rects: rects).rows
+  precondition(Damage(screenCaptureRects: attachments).rows == expected)
+  precondition(Damage(screenCaptureRects: rects).rows == expected)
+  precondition(Damage(screenCaptureRects: nil).rows == Damage.full.rows)
+  let large = Array(repeating: start.dictionaryRepresentation, count: 257)
+  precondition(Damage(screenCaptureRects: large).rows == Damage.full.rows)
+  attachments.add(["X": 200, "Y": 500, "Width": 30])
+  precondition(Damage(screenCaptureRects: attachments).rows == Damage.full.rows)
+  precondition(Damage(rects: [CGRect(x: 2, y: 2, width: -1, height: 1)]).rows == Damage.full.rows)
+  precondition(
+    Damage(rects: [CGRect(x: CGFloat.nan, y: 2, width: 1, height: 1)]).rows == Damage.full.rows)
+  print("PASS ScreenCaptureKit rectangle dictionaries, bridged values and conservative fallback")
 
   let box = CaptureMailbox<Int>(limited: true)
   precondition(!box.stalled(at: 1000))
@@ -36,8 +52,61 @@ func streamingTests() throws {
   precondition(!box.offer(301, damage: bits))
   print("PASS bounded capture, damage union and final frame after 298 queued updates")
 
-  for (a, b, want): (Int?, Int?, Int?) in [
-    (120, 60, 60), (120, 120, 120), (nil, 120, nil), (120, nil, nil), (144, 90, 90),
+  let quiet = CaptureMailbox<Int>(limited: true)
+  rejects { try quiet.discardUnchanged() }
+  precondition(quiet.offer(1, damage: bits, capturedAt: 1))
+  precondition(quiet.take(at: 1)?.image == 1)
+  for i in 2...50 {
+    precondition(!quiet.offer(i, damage: bits))
+    precondition(quiet.take()?.image == i)
+    try quiet.discardUnchanged()
+  }
+  let original = try quiet.acknowledge()
+  precondition(original.capturedAt == 1)
+  precondition(!quiet.offer(51, damage: bits))
+  precondition(quiet.take()?.image == 51)
+  try quiet.discardUnchanged()
+  precondition(quiet.take() == nil && !quiet.stalled(at: .greatestFiniteMagnitude))
+  rejects { _ = try quiet.acknowledge() }
+  precondition(quiet.offer(52, damage: bits))
+  precondition(quiet.take()?.image == 52)
+  precondition(!quiet.offer(53, damage: bits))
+  precondition(quiet.take()?.image == 53)
+  // The previous frame's reply can arrive during the duplicate comparison.
+  let early = try quiet.acknowledge()
+  precondition(!early.resume)
+  precondition(!quiet.offer(54, damage: bits))
+  try quiet.discardUnchanged()
+  precondition(quiet.take()?.image == 54)
+  try quiet.discardUnchanged()
+  precondition(quiet.take() == nil && !quiet.stalled(at: .greatestFiniteMagnitude))
+  print("PASS duplicate captures preserve earlier replies and never exhaust send slots")
+
+  precondition(CaptureRate.preferred(for: 60) == 120)
+  precondition(CaptureRate.preferred(for: 120) == 144)
+  precondition(CaptureRate.preferred(for: 144) > 144)
+  precondition(CaptureRate.preferred(for: .max) == 240)
+  precondition(CaptureRate.preferred(for: .min) == 120)
+  // A v1 peer must continue to see tiles == 1. Old advertisements have
+  // no tileVersion and can only select the original packet format.
+  struct V1Advertisement: Codable {
+    let tiles: Int?
+  }
+  let beacon = Beacon.local(randomData(32), role: .main, ready: true)
+  let current = try JSONEncoder().encode(beacon)
+  let legacyView = try JSONDecoder().decode(V1Advertisement.self, from: current)
+  precondition(legacyView.tiles == 1 && beacon.tileVersion == 2)
+  var old = beacon
+  old.tileVersion = nil
+  let oldPacket = try JSONEncoder().encode(old)
+  let oldPeer = try JSONDecoder().decode(Beacon.self, from: oldPacket)
+  precondition(oldPeer.tiles == 1 && oldPeer.tileVersion == nil)
+  for (a, b, hostV2, viewerV2, want): (Int?, Int?, Bool, Bool, Int?) in [
+    (120, 60, false, false, 60), (120, 120, false, false, 120),
+    (nil, 120, false, false, nil), (120, nil, false, false, nil), (144, 90, false, false, 90),
+    (240, 144, true, true, 144), (480, 300, true, true, 240),
+    (240, 144, true, false, 120), (144, 180, false, true, 120),
+    (nil, 144, false, true, nil), (144, nil, true, false, nil),
   ] {
     var fds: [Int32] = [-1, -1]
     precondition(socketpair(AF_UNIX, SOCK_STREAM, 0, &fds) == 0)
@@ -54,8 +123,10 @@ func streamingTests() throws {
       defer { done.signal() }
       do {
         let host = try Session(
-          one, identity: first, peer: second.publicKey.rawRepresentation, host: true, offerRate: a)
+          one, identity: first, peer: second.publicKey.rawRepresentation, host: true, offerRate: a,
+          offerResiduals: hostV2)
         precondition(host.tileRate == want)
+        precondition(host.residuals == (hostV2 && viewerV2 && want != nil))
         if want != nil {
           for n in sizes {
             try Data(repeating: UInt8(truncatingIfNeeded: n), count: n).withUnsafeBytes {
@@ -69,8 +140,10 @@ func streamingTests() throws {
       } catch { fatalError("Test host failed: \(error)") }
     }
     let viewer = try Session(
-      two, identity: second, peer: first.publicKey.rawRepresentation, host: false, offerRate: b)
+      two, identity: second, peer: first.publicKey.rawRepresentation, host: false, offerRate: b,
+      offerResiduals: viewerV2)
     precondition(viewer.tileRate == want)
+    precondition(viewer.residuals == (hostV2 && viewerV2 && want != nil))
     if want != nil {
       for n in sizes {
         let data = try viewer.receiveFrame()
@@ -82,7 +155,7 @@ func streamingTests() throws {
     precondition(done.wait(timeout: .now() + 5) == .success)
   }
   print(
-    "PASS authenticated refresh negotiation, 0.2 fallback, chunk boundaries and acknowledgements")
+    "PASS negotiated 60–240 Hz, mixed tile versions, 0.2 fallback, chunk boundaries and replies")
 }
 
 func tileTests() throws {
@@ -95,7 +168,7 @@ func tileTests() throws {
   defer {
     a.deallocate()
     b.deallocate()
-    slots.forEach { $0.deallocate() }
+    for slot in slots { slot.deallocate() }
   }
   let encoder = try TileEncoder()
   let decoder = try TileDecoder(buffers: slots)

@@ -9,8 +9,9 @@ enum {
   DSSTileHeight = 64,
   DSSColumns = 40,
   DSSRows = 45,
+  DSSHeaderBytes = 4,
   DSSRowCapacity = DSSColumns * (8 + DSSTileWidth * DSSTileHeight * 4),
-  DSSPacketLimit = 4 + DSSRows * DSSRowCapacity
+  DSSPacketLimit = DSSHeaderBytes + DSSRows * DSSRowCapacity
 };
 
 typedef struct {
@@ -19,7 +20,7 @@ typedef struct {
 } DSSImage;
 
 typedef struct DSSTiles DSSTiles;
-DSSTiles *DSSCreateTiles(void);
+DSSTiles *DSSCreateTiles(bool residuals);
 void DSSFreeTiles(DSSTiles *tiles);
 
 // Synchronous. Input images are borrowed, remain immutable and are not
@@ -31,4 +32,4 @@ size_t DSSEncode(DSSTiles *tiles, DSSImage image, DSSImage previous,
 // which this destination differs from previous. 'changed' is the new delta.
 bool DSSDecode(const void *packet, size_t count, void *output,
                const void *previous, const uint64_t stale[DSSRows],
-               uint64_t changed[DSSRows]);
+               uint64_t changed[DSSRows], bool residuals);

@@ -15,10 +15,8 @@ final class Surface: NSView {
   override var acceptsFirstResponder: Bool { true }
   override var isOpaque: Bool { true }
 
-  func setup() throws {
-    let presenter = try Presenter { number, _ in
-      if number == 0 { Logger().notice("First 5K frame presented") }
-    }
+  func setup(screen: NSScreen?) throws {
+    let presenter = try Presenter(refreshRate: screen?.maximumFramesPerSecond ?? 60)
     self.presenter = presenter
     wantsLayer = true
     layer = presenter.layer
@@ -32,8 +30,7 @@ final class Surface: NSView {
       presenter.resize(nil)
       return
     }
-    presenter.layer.contentsScale = window?.backingScaleFactor ?? 2
-    presenter.layer.drawableSize = size
+    presenter.layout(size: size, scale: window?.backingScaleFactor ?? 2)
     let scale = min(bounds.width / CGFloat(width), bounds.height / CGFloat(height))
     let w = CGFloat(width) * scale
     let h = CGFloat(height) * scale
@@ -64,6 +61,7 @@ final class Surface: NSView {
     DispatchQueue.global(qos: .userInteractive).async { [weak self] in
       do {
         try receiver.receive {
+          Logger().notice("First 5K frame decoded")
           DispatchQueue.main.async { [weak self] in
             guard let self, Controller.shared.active === session else { return }
             Controller.shared.waiting = false
@@ -177,7 +175,7 @@ final class Viewer: NSObject, NSWindowDelegate {
         backing: .buffered, defer: false,
         screen: Self.targetScreen)
     super.init()
-    try surface.setup()
+    try surface.setup(screen: win.screen ?? Self.targetScreen)
     surface.resuming = window != nil
     surface.session = session
     surface.canControl = control

@@ -1,0 +1,136 @@
+import CoreGraphics
+import Foundation
+import IOSurface
+
+func displayBufferTests() throws {
+  let buffers = try (0..<4).map { _ in try DisplayBuffer(device: nil) }
+  guard case .surface(let surface) = buffers[1].storage else { preconditionFailure() }
+  precondition(IOSurfaceCopyValue(surface, kIOSurfaceColorSpace) != nil)
+  // Simulate a compositor lease after the local frame has been released.
+  IOSurfaceIncrementUseCount(surface)
+  let index = try DisplayBuffer.next(in: buffers, excluding: 0)
+  precondition(index == 2)
+  IOSurfaceDecrementUseCount(surface)
+  try buffers[index].write { buffers[index].pixels[0] = 123 }
+  try withExtendedLifetime(DisplayFrame(buffers[index])) {
+    let next = try DisplayBuffer.next(in: buffers, excluding: 1)
+    precondition(next == 3)
+    try buffers[next].write(referencing: buffers[index]) {
+      buffers[next].pixels[0] = buffers[index].pixels[0]
+      precondition(buffers[next].pixels[0] == 123)
+    }
+    withExtendedLifetime(DisplayFrame(buffers[next])) {
+      precondition(!buffers[next].acquire() && !buffers[index].acquire())
+    }
+  }
+  for i in buffers.indices {
+    precondition(buffers[i].acquire())
+    withExtendedLifetime(DisplayFrame(buffers[i])) {}
+  }
+  print("PASS direct display buffer ownership, compositor leases and reference protection")
+}
+
+// A detailed window can move without being identical after translation.
+// Change a few pixels on every row so a pure motion copy would be wrong.
+func residualTests() throws {
+  let pitch = strideBytes + 64
+  var image = UnsafeMutableRawPointer.allocate(byteCount: pitch * height, alignment: 64)
+  var previous = UnsafeMutableRawPointer.allocate(byteCount: pitch * height, alignment: 64)
+  let slots = (0..<5).map { _ in
+    UnsafeMutableRawBufferPointer.allocate(byteCount: frameBytes, alignment: 64)
+  }
+  defer {
+    image.deallocate()
+    previous.deallocate()
+    for slot in slots { slot.deallocate() }
+  }
+  let encoder = try TileEncoder(residuals: true)
+  let decoder = try TileDecoder(buffers: slots, residuals: true)
+  let oldDecoder = try TileDecoder(buffers: Array(slots.suffix(2)))
+  func encode(_ damage: Damage, first: Bool = false) throws -> Data {
+    Data(
+      try encoder.encode(
+        DSSImage(pixels: image, pitch: pitch),
+        previous: first ? nil : DSSImage(pixels: previous, pitch: pitch), damage: damage))
+  }
+  func check(_ slot: Int) {
+    for row in 0..<height {
+      precondition(
+        memcmp(
+          image + row * pitch, slots[slot].baseAddress! + row * strideBytes,
+          strideBytes) == 0, "Changed pixels on row \(row)")
+    }
+  }
+
+  memset(image, 0, pitch * height)
+  var seed: UInt32 = 111_023
+  for y in 0..<1792 {
+    let pixels = (image + y * pitch).assumingMemoryBound(to: UInt32.self)
+    for x in 0..<2944 {
+      seed = seed &* 1_664_525 &+ 1_013_904_223
+      pixels[x] = 0xff00_0000 | (seed >> 8)
+    }
+  }
+  let full = try encode(.full, first: true)
+  try decoder.decode(full, into: 0)
+  try oldDecoder.decode(full, into: 0)
+  check(0)
+  memcpy(previous, image, pitch * height)
+  for y in 0..<64 {
+    let row = (image + y * pitch).assumingMemoryBound(to: UInt32.self)
+    row[0] ^= 0x10
+    row[127] ^= 0x20
+  }
+  let patch = try encode(Damage(rects: [CGRect(x: 0, y: 0, width: 128, height: 64)]))
+  precondition(patch.count < 1024 && patch[5] == 0x80)
+  rejects { try oldDecoder.decode(patch, into: 1) }
+  rejects { try decoder.decode(patch.dropLast(), into: 1) }
+  // Index flags, sizes, motion sources and ordering are checked before writes.
+  for (index, value): (Int, UInt8) in [
+    (0, 255), (2, 255), (5, 0xff), (7, 0x80), (8, 1), (9, 1), (10, 127), (11, 1),
+  ] {
+    var bad = patch
+    bad[index] = value
+    if index == 0 || index == 2 { bad[index + 1] = 255 }
+    rejects { try decoder.decode(bad, into: 1) }
+  }
+  rejects { try decoder.decode(patch + patch.dropFirst(4), into: 1) }
+  var broken = Data(patch.prefix(12))
+  broken[6] = 1
+  broken[7] = 0
+  broken.append(0)
+  rejects { try decoder.decode(broken, into: 1) }
+  try decoder.decode(patch, into: 1)
+  check(1)
+  print("PASS lossless residual, version gate, invalid motion, truncation and recovery")
+
+  var x = 0
+  var y = 0
+  var compact = 0
+  // Follow neither a round-robin order nor the same count of available slots
+  // every frame. WindowServer may still be holding older surfaces.
+  for (frame, slot) in [4, 0, 2, 0, 1, 4, 3, 0, 3, 2, 1, 4, 2, 3, 1, 2].enumerated() {
+    swap(&image, &previous)
+    memset(image, 0, pitch * height)
+    let nextX = (frame * 93 + 201) % 1211
+    let nextY = (frame * 41 + 37) % 693
+    for j in 0..<1792 {
+      let row = image + (nextY + j) * pitch + nextX * 4
+      memcpy(row, previous + (y + j) * pitch + x * 4, 2944 * 4)
+      let pixels = row.assumingMemoryBound(to: UInt32.self)
+      for i in stride(from: frame % 16, to: 2944, by: 16) {
+        let edit = UInt32(1 + (j + frame) % 73)
+        pixels[i] ^= frame.isMultiple(of: 2) ? edit : edit * 0x0001_0203
+      }
+    }
+    let packet = try encode(.full)
+    if packet.count < 4_000_000 { compact += 1 }
+    try decoder.decode(packet, into: slot)
+    check(slot)
+    x = nextX
+    y = nextY
+  }
+  print("Compact moving frames", compact, "of 16")
+  precondition(compact >= 14)
+  print("PASS padded 5K motion with live edits and nonsequential buffer reuse")
+}

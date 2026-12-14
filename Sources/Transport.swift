@@ -168,9 +168,10 @@ final class Session {
   // A nil rate selects the 0.2 wire format. Only switch after *both* ends
   // authenticate support, even if an outdated discovery packet is received.
   private(set) var tileRate: Int?
+  private(set) var residuals = false
   init(
     _ wire: Wire, identity: Curve25519.KeyAgreement.PrivateKey, peer: Data, host: Bool,
-    offerRate: Int? = nil
+    offerRate: Int? = nil, offerResiduals: Bool = false
   ) throws {
     self.wire = wire
     let other = try Curve25519.KeyAgreement.PublicKey(rawRepresentation: peer)
@@ -190,15 +191,20 @@ final class Session {
     tx = derive(host ? "display" : "input")
     rx = derive(host ? "input" : "display")
     let legacy = Data("ready".utf8)
-    let magic = Data("TIL1".utf8)
-    let offer = offerRate.map { UInt8(min(120, max(60, $0))) }
-    try send(offer.map { magic + Data([$0]) } ?? legacy)
+    let v1 = Data("TIL1".utf8)
+    let v2 = Data("TIL2".utf8)
+    let offer = offerRate.map { UInt8(min(offerResiduals ? 240 : 120, max(60, $0))) }
+    try send(offer.map { (offerResiduals ? v2 : v1) + Data([$0]) } ?? legacy)
     let answer = try receive(limit: 5)
     if answer != legacy {
-      guard answer.count == 5, answer.starts(with: magic), let rate = answer.last,
-        (60...120).contains(rate)
+      let supportsV2 = answer.starts(with: v2)
+      guard answer.count == 5, supportsV2 || answer.starts(with: v1), let rate = answer.last,
+        (60...(supportsV2 ? 240 : 120)).contains(rate)
       else { throw Fault.invalid }
-      if let offer { tileRate = Int(min(offer, rate)) }
+      if let offer {
+        residuals = offerResiduals && supportsV2
+        tileRate = Int(min(offer, rate))
+      }
     }
     wire.readTimeout(0)
   }
@@ -233,7 +239,8 @@ final class Session {
   static let chunkBytes = 512 * 1024
   static let decoded = Data([0])
   func sendFrame(_ packet: UnsafeRawBufferPointer) throws {
-    guard packet.count >= 4, packet.count <= DSSPacketLimit, let base = packet.baseAddress
+    guard packet.count >= DSSHeaderBytes, packet.count <= DSSPacketLimit,
+      let base = packet.baseAddress
     else { throw Fault.invalid }
     var offset = 0
     while true {
@@ -256,7 +263,7 @@ final class Session {
         if part.count < Self.chunkBytes { break }
       }
     }
-    guard packet.count >= 4 else { throw Fault.invalid }
+    guard packet.count >= DSSHeaderBytes else { throw Fault.invalid }
     return packet
   }
 }

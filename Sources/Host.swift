@@ -21,7 +21,8 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
   private var lastScan = 0.0
   private let captureRate = FrameRate("Capture")
   private let transmitRate = FrameRate("Encode and send")
-  private let roundTrip = FrameRate("Capture to decode reply")
+  private let encodeRate = FrameRate("Encode")
+  private let roundTrip = FrameRate("Capture callback to decode reply")
   let captureQueue = DispatchQueue(label: "capture", qos: .userInteractive)
   private var packed: UnsafeMutableRawPointer?
   init(session: Session, control: Bool) {
@@ -133,20 +134,18 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     let now = FrameRate.time
-    let displayTime = (a[.displayTime] as? UInt64).map {
-      CMClockMakeHostTimeFromSystemUnits($0).seconds
-    }
-    let origin = displayTime.flatMap { $0 > 0 && $0 <= now ? $0 : nil } ?? now
-    captureRate.mark(at: now, started: origin)
+    // On a virtual display the WindowServer display time can still be
+    // in the future. Use the callback for a consistent, local start time.
+    captureRate.mark(at: now)
     let damage: Damage
     if compareAll || now - lastScan >= 1 {
       damage = .full
       lastScan = now
       compareAll = false
     } else {
-      damage = Damage(rects: a[.dirtyRects] as? [CGRect])
+      damage = Damage(screenCaptureRects: a[.dirtyRects])
     }
-    if mailbox.offer(b, damage: damage, capturedAt: origin) { scheduleSend() }
+    if mailbox.offer(b, damage: damage, capturedAt: now) { scheduleSend() }
   }
 
   private func scheduleSend() {
@@ -181,16 +180,18 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
       transmitRate.mark(size: packet.count, started: start)
       return
     }
-    if tiles == nil { tiles = try TileEncoder() }
+    if tiles == nil { tiles = try TileEncoder(residuals: session.residuals) }
     guard let tiles else { throw Fault.unavailable }
-    let packet = try image.withPixels { src in
-      guard let reference else {
-        return try tiles.encode(src, previous: nil, damage: .full)
-      }
-      return try reference.withPixels { old in
-        try tiles.encode(src, previous: old, damage: update.damage)
-      }
+    let packet = try image.withPixels(referencing: reference) { src, old in
+      try tiles.encode(src, previous: old, damage: old == nil ? .full : update.damage)
     }
+    // A four-byte motion header with no tile records changes no pixels.
+    // Don't send a duplicate image or wait for a reply that will never come.
+    if packet.count == DSSHeaderBytes, reference != nil {
+      try mailbox.discardUnchanged()
+      return
+    }
+    encodeRate.mark(size: packet.count, started: start)
     // Unlock both IOSurfaces before any blocking I/O. Only successfully
     // encoded images become references. A send error tears down the session.
     reference = image
@@ -233,19 +234,5 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
     if display != 0 { control.release(CGDisplayBounds(display)) }
     stream?.stopCapture(completionHandler: nil)
     if !keepDisplay { releaseDisplay() }
-  }
-}
-
-extension CVPixelBuffer {
-  fileprivate func withPixels<Result>(_ body: (DSSImage) throws -> Result) throws -> Result {
-    guard CVPixelBufferLockBaseAddress(self, .readOnly) == kCVReturnSuccess else {
-      throw Fault.unavailable
-    }
-    defer { CVPixelBufferUnlockBaseAddress(self, .readOnly) }
-    let pitch = CVPixelBufferGetBytesPerRow(self)
-    guard let p = CVPixelBufferGetBaseAddress(self), pitch >= strideBytes,
-      CVPixelBufferGetDataSize(self) >= pitch * height
-    else { throw Fault.invalid }
-    return try body(DSSImage(pixels: p, pitch: pitch))
   }
 }

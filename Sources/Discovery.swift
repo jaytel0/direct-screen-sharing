@@ -56,6 +56,8 @@ struct Beacon: Codable, Equatable {
   // Keep the old symbol for older peers. Only a broad family goes over the
   // cable. An unknown future value must not prevent pairing or load an asset.
   var family: String? = nil
+  // Older releases test tiles == 1. Keep that advertisement intact.
+  var tileVersion: Int? = nil
   var macFamily: MacFamily {
     if let family { return MacFamily(rawValue: family) ?? .other }
     switch model {
@@ -75,7 +77,7 @@ struct Beacon: Codable, Equatable {
     let family = MacFamily.current
     return Beacon(
       role: role, ready: ready, service: "DSS4", name: name.isEmpty ? "Mac" : name,
-      model: family.symbol, key: key, tiles: 1, family: family.rawValue)
+      model: family.symbol, key: key, tiles: 1, family: family.rawValue, tileVersion: 2)
   }
 }
 

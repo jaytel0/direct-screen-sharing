@@ -540,7 +540,15 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     generation += 1
     let token = generation
     let identity = discovery.identity
-    let rate = incoming == nil ? Viewer.targetScreen?.maximumFramesPerSecond ?? 60 : 120
+    let v2 = peer.info.tileVersion == 2
+    let rate: Int
+    if incoming == nil {
+      let screen = reconnectWindow?.screen ?? Viewer.targetScreen
+      let hz = screen?.maximumFramesPerSecond ?? 60
+      rate = v2 ? CaptureRate.preferred(for: hz) : hz
+    } else {
+      rate = v2 ? 240 : 120
+    }
     let offer = peer.info.tiles == 1 ? rate : nil
     if incoming == nil {
       heading("Connecting…", peer.info.name, model: peer.info.model)
@@ -550,7 +558,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
       do {
         let wire = try incoming ?? Wire.connect(peer.ip, listen: false)
         let session = try Session(
-          wire, identity: identity, peer: peer.info.key, host: incoming != nil, offerRate: offer)
+          wire, identity: identity, peer: peer.info.key, host: incoming != nil, offerRate: offer,
+          offerResiduals: v2)
         DispatchQueue.main.async {
           guard self.generation == token else {
             wire.stop()

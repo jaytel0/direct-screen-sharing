@@ -57,7 +57,11 @@ Desktop pixels and input stay on the cable. The optional update check contacts G
 
 Each Mac advertises its name, role, readiness, device category, and public key on the bridge. It saves its private key, the paired public key, role, and control setting in the local Keychain. Connections use Curve25519 and separate AES-GCM keys for video and input. The initial pairing relies on your cable and approval. The other Mac supplies its own name, so keep other devices off the bridge. The protocol has not undergone an independent security audit.
 
-The app expects the standard Thunderbolt interface `bridge0`. It creates a temporary 5120 × 2880 Retina desktop using an undocumented macOS API that may change. The desktop can appear as an additional display on a Mac with another monitor. The app targets your display’s refresh rate up to 120 Hz. Actual frame rates depend on both Macs, the display, and what’s moving onscreen.
+The app expects the standard Thunderbolt interface `bridge0`. It creates a temporary 5120 × 2880 Retina desktop using an undocumented macOS API that may change. The desktop can appear as an additional display on a Mac with another monitor.
+
+The Main Mac selects a display when it connects. With both Macs updated, the Secondary Mac requests a faster capture clock so a newer image can arrive before the next refresh. A 60 Hz viewer requests 120 Hz capture. A 120 Hz viewer requests 144 Hz. Capture requests are capped at 240 Hz and can fall back to a slower supported mode. Older versions use the earlier protocol. A faster capture clock can use more power while content moves.
+
+A 60 Hz display can show at most 60 distinct images per second. Frame rate also depends on the source app, both Macs and how much changes between frames. Still desktops can stop sending images entirely. All transmitted changes preserve the original pixel values.
 
 Some system shortcuts stay local. Audio, shared clipboard, file transfer, native multi-touch gestures, and control before login aren’t supported.
 
@@ -71,6 +75,16 @@ make test
 open build
 ```
 
-The first build downloads a pinned, checksum-verified copy of [Sparkle](https://sparkle-project.org/). Local builds use ad hoc signing with automatic updates disabled. Run `make benchmark` to compare 100 synthetic 5K window moves with the earlier codec, or `make test-update` to test installation on a disposable app.
+The first build downloads a pinned, checksum-verified copy of [Sparkle](https://sparkle-project.org/). Local builds use ad hoc signing with automatic updates disabled. Run `make test-update` to test installation on a disposable app.
+
+### Measure performance
+
+- `make benchmark` compares encoding and decoding the same 100 synthetic 5K window moves, including a second run with simultaneous edits. It checks each decoded frame byte for byte. The timing excludes capture, encryption, transfer and presentation.
+- `make benchmark-capture HZ=120` moves a small colored window across a temporary 5K display. It times both a full scan and a scan of the regions reported by macOS on the same 100 captured updates. It checks every reconstructed pixel, including areas the encoder skipped.
+- `make benchmark-display` tests the viewer on a temporary 5K virtual display at 60 Hz. Use `make benchmark-display HZ=120` or `HZ=144` to try faster modes.
+
+Run the capture and display tests from a terminal with Screen Recording access, one at a time on a Mac without an active Direct 5K virtual display. Each test captures only its own window and stores no images.
+
+The display test counts distinct display timestamps and reports the median and 95th-percentile delay from a ready frame to that timestamp. It checks color, orientation and the last image after restoring and resizing the window. Physical panel response and the time from a mouse click to a ready image are outside this measurement.
 
 [Publishing instructions](../Release/README.md) · [MIT license](../LICENSE)

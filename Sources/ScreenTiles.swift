@@ -1,5 +1,16 @@
 import CoreGraphics
+import CoreVideo
 import Foundation
+
+// The remote and local display clocks run independently. On a 60 Hz screen
+// two capture opportunities per refresh reduce the wait for the next image.
+// At high refresh rates a smaller margin covers jitter without doubling work.
+enum CaptureRate {
+  static func preferred(for displayHz: Int) -> Int {
+    let hz = min(240, max(60, displayHz))
+    return min(240, max(120, (hz * 6 + 4) / 5))
+  }
+}
 
 // ScreenCaptureKit reports damage in physical pixels. If its metadata is
 // missing or questionable, compare the whole screen. Never suppress a frame
@@ -11,6 +22,29 @@ struct Damage {
 
   private init(rows: [UInt64]) { self.rows = rows }
 
+  // ScreenCaptureKit supplies an NSArray of CG rectangle dictionaries.
+  // A direct cast of that array to [CGRect] silently discards all damage.
+  init(screenCaptureRects value: Any?) {
+    guard let array = value as? NSArray, (1...256).contains(array.count) else {
+      self = .full
+      return
+    }
+    if let dictionaries = array as? [NSDictionary] {
+      var rects = [CGRect]()
+      rects.reserveCapacity(dictionaries.count)
+      for dictionary in dictionaries {
+        guard let rect = CGRect(dictionaryRepresentation: dictionary as CFDictionary) else {
+          self = .full
+          return
+        }
+        rects.append(rect)
+      }
+      self.init(rects: rects)
+    } else {
+      self.init(rects: array as? [CGRect])
+    }
+  }
+
   init(rects: [CGRect]?) {
     guard let rects, !rects.isEmpty, rects.count <= 256 else {
       self = .full
@@ -18,7 +52,7 @@ struct Damage {
     }
     var bits = [UInt64](repeating: 0, count: Self.rowCount)
     for r in rects {
-      guard r.width > 0, r.height > 0, r.minX >= 0, r.minY >= 0,
+      guard r.size.width > 0, r.size.height > 0, r.minX >= 0, r.minY >= 0,
         r.maxX <= CGFloat(width), r.maxY <= CGFloat(height),
         r.maxX > r.minX, r.maxY > r.minY
       else {
@@ -40,12 +74,36 @@ struct Damage {
   }
 }
 
+extension CVPixelBuffer {
+  func withPixels<Result>(_ body: (DSSImage) throws -> Result) throws -> Result {
+    guard CVPixelBufferLockBaseAddress(self, .readOnly) == kCVReturnSuccess else {
+      throw Fault.unavailable
+    }
+    defer { CVPixelBufferUnlockBaseAddress(self, .readOnly) }
+    let pitch = CVPixelBufferGetBytesPerRow(self)
+    guard let p = CVPixelBufferGetBaseAddress(self), pitch >= strideBytes,
+      CVPixelBufferGetDataSize(self) >= pitch * height
+    else { throw Fault.invalid }
+    return try body(DSSImage(pixels: p, pitch: pitch))
+  }
+
+  func withPixels<Result>(
+    referencing previous: CVPixelBuffer?,
+    _ body: (DSSImage, DSSImage?) throws -> Result
+  ) throws -> Result {
+    try withPixels { current in
+      guard let previous else { return try body(current, nil) }
+      return try previous.withPixels { try body(current, $0) }
+    }
+  }
+}
+
 // The encoder borrows two locked, immutable surfaces only while computing a
 // delta. The result is borrowed from the encoder until the next encode.
 final class TileEncoder {
   private let state: OpaquePointer
-  init() throws {
-    guard let state = DSSCreateTiles() else { throw Fault.unavailable }
+  init(residuals: Bool = false) throws {
+    guard let state = DSSCreateTiles(residuals) else { throw Fault.unavailable }
     self.state = state
   }
   deinit { DSSFreeTiles(state) }
@@ -68,14 +126,16 @@ final class TileDecoder {
   private var changed = [UInt64](repeating: 0, count: Damage.rowCount)
   private var previous: Int?
   private let buffers: [UnsafeMutableRawBufferPointer]
+  private let residuals: Bool
 
   // The caller owns the storage and keeps it alive throughout decode.
-  init(buffers: [UnsafeMutableRawBufferPointer]) throws {
+  init(buffers: [UnsafeMutableRawBufferPointer], residuals: Bool = false) throws {
     guard buffers.count >= 2,
       buffers.allSatisfy({ $0.count >= frameBytes && $0.baseAddress != nil }),
       Set(buffers.map { $0.baseAddress }).count == buffers.count
     else { throw Fault.invalid }
     self.buffers = buffers
+    self.residuals = residuals
     stale = Array(repeating: Damage.full.rows, count: buffers.count)
   }
 
@@ -84,7 +144,8 @@ final class TileDecoder {
     let reference = previous.flatMap { buffers[$0].baseAddress }
     let valid = packet.withUnsafeBytes {
       DSSDecode(
-        $0.baseAddress, $0.count, buffers[slot].baseAddress, reference, stale[slot], &changed)
+        $0.baseAddress, $0.count, buffers[slot].baseAddress, reference, stale[slot], &changed,
+        residuals)
     }
     guard valid else {
       stale[slot] = Damage.full.rows
@@ -161,6 +222,13 @@ final class CaptureMailbox<Image> {
     let capturedAt = outstanding.removeFirst()
     lastProgress = now
     return Acknowledgement(capturedAt: capturedAt, resume: schedule())
+  }
+  // Only the serial sender calls this, before writing any bytes. Replies
+  // for older frames consume the front of the queue, never this reservation.
+  func discardUnchanged() throws {
+    lock.lock()
+    defer { lock.unlock() }
+    guard limited, running, outstanding.popLast() != nil else { throw Fault.invalid }
   }
   // A quiet desktop never expires. Recover when TCP is still alive but
   // the peer has stopped decoding an outstanding frame.
