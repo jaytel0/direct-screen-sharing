@@ -24,7 +24,9 @@ jobs:
       - run: make all test test-update
   publish:
     needs: test
-    runs-on: macos-26
+    # The verifier inspects the signed files without running the app.
+    # Keep the second job off the Apple silicon test queue.
+    runs-on: macos-26-intel
     timeout-minutes: 10
     permissions:
       contents: write
@@ -33,7 +35,8 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - run: make build/Verify
+      - name: Compile the release verifier for this runner
+        run: mkdir -p build && swiftc Release/Verify.swift -o build/Verify
       - name: Verify both signatures, Apple ticket, version and draft before publishing
         env:
           GH_TOKEN: ${{ github.token }}
