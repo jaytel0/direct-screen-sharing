@@ -96,6 +96,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
   var sessionActivity: NSObjectProtocol?
   var hiddenViewer = false
   var viewerMode = ViewerMode()
+  private var lastLocalApp: NSRunningApplication?
   var control = NSButton(checkboxWithTitle: "Allow keyboard and mouse", target: nil, action: nil)
   var alertText: String?
   var configuring = false
@@ -103,6 +104,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
   var started = Date()
   var waiting = false
   func applicationWillFinishLaunching(_ notification: Notification) {
+    rememberLocalApp(NSWorkspace.shared.frontmostApplication)
+    NSWorkspace.shared.notificationCenter.addObserver(
+      self, selector: #selector(appActivated), name: NSWorkspace.didActivateApplicationNotification,
+      object: nil)
     // Start as an agent so Launch Services never adds a hidden Dock icon
     // back on reopen. Promote to a normal app by default.
     if appearance.showInDock { NSApp.setActivationPolicy(.regular) }
@@ -442,9 +447,47 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
   func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool
   {
-    if appearance.bothHidden { showSettings() } else { showApp() }
+    if appearance.bothHidden {
+      showSettings()
+    } else if appearance.showInDock, !waiting, host?.returnToMainMac() == true {
+      // Don't leave our own app focused on the shared desktop.
+      DispatchQueue.main.async { self.restoreLocalApp() }
+    } else {
+      showApp()
+    }
     return false
   }
+
+  @MainActor @objc private func appActivated(_ notification: Notification) {
+    rememberLocalApp(
+      notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)
+  }
+
+  @MainActor private func rememberLocalApp(_ app: NSRunningApplication?) {
+    guard let app, app.activationPolicy == .regular, app != .current else { return }
+    lastLocalApp = app
+  }
+
+  @MainActor private func restoreLocalApp() {
+    guard NSApp.isActive else { return }
+    if let target = lastLocalApp, !target.isTerminated, !target.isHidden {
+      NSApp.yieldActivation(to: target)
+      if target.activate(from: .current, options: []) { return }
+    }
+    // The previous app may have quit while the viewer was in front.
+    NSApp.hide(nil)
+  }
+
+  @MainActor func handleDockReturn(_ id: UInt16, from session: Session) {
+    guard active === session, let viewer, viewer.surface.session === session,
+      viewer.surface.canControl, viewer.surface.dockClick.take() == id,
+      !waiting, !sleeping, !hiddenViewer, !viewer.changingMode,
+      viewer.win.isKeyWindow, viewer.win.isOnActiveSpace, viewer.surface.buttons.isEmpty,
+      NSApp.modalWindow == nil
+    else { return }
+    restoreLocalApp()
+  }
+
   @objc func showApp() {
     NSApp.activate(ignoringOtherApps: true)
     relaunch = nil

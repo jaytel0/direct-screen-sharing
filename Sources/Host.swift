@@ -148,18 +148,32 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
     if mailbox.offer(b, damage: damage, capturedAt: now) { scheduleSend() }
   }
 
-  private func scheduleSend() {
+  private func scheduleSend(dockReturn: UInt16? = nil) {
     sender.async { [weak self] in
       guard let self else { return }
       do {
-        while let update = self.mailbox.take() {
-          try autoreleasepool { try self.transmit(update) }
+        if let dockReturn {
+          try self.session.sendDockReturn(dockReturn)
+          return
         }
+        guard let update = self.mailbox.take() else { return }
+        try autoreleasepool { try self.transmit(update) }
+        // Yield between whole frames so a Dock return can run promptly
+        // even when the desktop is changing continuously.
+        self.scheduleSend()
       } catch {
         self.mailbox.stop()
         report(self.session, error.localizedDescription)
       }
     }
+  }
+
+  @MainActor func returnToMainMac() -> Bool {
+    guard controlEnabled, stream != nil, session.tileRate != nil,
+      let id = control.dockClick.take()
+    else { return false }
+    scheduleSend(dockReturn: id)
+    return true
   }
 
   private func transmit(_ update: CaptureMailbox<CVPixelBuffer>.Update) throws {

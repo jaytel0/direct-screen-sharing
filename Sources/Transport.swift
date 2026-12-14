@@ -253,8 +253,20 @@ final class Session {
       offset += count
     }
   }
-  func receiveFrame() throws -> Data {
+  // The shortest tile frame has a four-byte header. A three-byte record
+  // between frames can return a click ID without consuming a frame or ACK.
+  private static let dockReturn: UInt8 = 0x52
+  func sendDockReturn(_ id: UInt16) throws {
+    guard tileRate != nil else { throw Fault.invalid }
+    try send(Data([Self.dockReturn, UInt8(id >> 8), UInt8(truncatingIfNeeded: id)]))
+  }
+
+  func receiveFrame(onDockReturn: (UInt16) -> Void) throws -> Data {
     var packet = try receive(limit: Self.chunkBytes)
+    while packet.count == 3 && packet.first == Self.dockReturn {
+      onDockReturn(UInt16(packet[1]) << 8 | UInt16(packet[2]))
+      packet = try receive(limit: Self.chunkBytes)
+    }
     if packet.count == Self.chunkBytes {
       packet.reserveCapacity(Int(DSSPacketLimit))
       while true {

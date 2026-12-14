@@ -13,6 +13,9 @@ struct Input: Codable {
   var dx = 0.0, dy = 0.0
   var phase: Int64 = 0, momentum: Int64 = 0
   var repeated = false
+  // Only a viewer that understands Dock returns attaches this to a left
+  // mouse-up. Older hosts ignore unknown JSON fields.
+  var dockClick: UInt16?
   mutating func readScroll(_ event: NSEvent) {
     kind = .scroll
     let scale = event.hasPreciseScrollingDeltas ? 1.0 : 12.0
@@ -24,7 +27,8 @@ struct Input: Codable {
     momentum = event.cgEvent?.getIntegerValueField(.scrollWheelEventMomentumPhase) ?? 0
   }
   var valid: Bool {
-    (0...1).contains(x) && (0...1).contains(y) && abs(dx) <= 65536 && abs(dy) <= 65536
+    (dockClick == nil || (kind == .up && button == 0))
+      && (0...1).contains(x) && (0...1).contains(y) && abs(dx) <= 65536 && abs(dy) <= 65536
       && button <= 31 && (0...32).contains(clicks) && key <= 255 && (0...255).contains(phase)
       && (0...255).contains(momentum)
   }
@@ -75,14 +79,36 @@ struct Input: Codable {
     return cg
   }
 }
+
+// One short-lived click per session. Only a Dock reopen caused by a recent
+// forwarded click should switch desktops. Ordinary local launches still open
+// the app, and a late reply can't pull the viewer out of a new interaction.
+struct DockClick {
+  private var id: UInt16?
+  private var time: TimeInterval = 0
+
+  mutating func observe(_ input: Input, at now: TimeInterval? = nil) {
+    guard input.kind != .move else { return }
+    id = input.kind == .up && input.button == 0 ? input.dockClick : nil
+    if id != nil { time = now ?? ProcessInfo.processInfo.systemUptime }
+  }
+
+  mutating func take(at now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> UInt16? {
+    defer { id = nil }
+    return (0..<1.5).contains(now - time) ? id : nil
+  }
+}
+
 final class Control {
   var keys = Set<UInt16>(), buttons = [UInt32: Input]()
+  var dockClick = DockClick()
   func apply(_ message: Input, to bounds: CGRect) {
     if message.kind == .release {
       release(bounds)
       return
     }
     guard let event = message.event(in: bounds) else { return }
+    dockClick.observe(message)
     switch message.kind {
     case .keyDown: keys.insert(message.key)
     case .keyUp: keys.remove(message.key)
@@ -93,6 +119,7 @@ final class Control {
     event.post(tap: .cghidEventTap)
   }
   func release(_ bounds: CGRect) {
+    dockClick = DockClick()
     for key in keys { Input(kind: .keyUp, key: key).event(in: bounds)?.post(tap: .cghidEventTap) }
     for var m in buttons.values {
       m.kind = .up

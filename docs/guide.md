@@ -15,7 +15,11 @@ For a Mac without a monitor, use a temporary display or Apple Screen Sharing in 
 
 ## Switch desktops
 
-Swipe between desktops or open Mission Control and select Direct Screen Sharing. Press **Control-Command-F** to toggle full screen. The app remembers your choice.
+Click the other Mac’s icon in the Dock to switch. For example, on a MacBook, click the Mac mini icon to see its desktop. In the mini’s Dock, click the MacBook icon to return to the app you were using. The connection stays open.
+
+Switching back from the shared Dock requires keyboard and mouse control and version 0.7.0 or later on both Macs. To open sharing controls instead, right-click the icon on the Secondary Mac and choose **Open Direct Screen Sharing**.
+
+You can also swipe between desktops or use Mission Control. Press **Control-Command-F** to toggle full screen. The app remembers your choice.
 
 Both Macs open the app at login and reconnect automatically. If the cable disconnects, the app covers the remote desktop and holds its Space for up to two minutes while the connection recovers.
 

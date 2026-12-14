@@ -115,9 +115,11 @@ func streamingTests() throws {
     let first = Curve25519.KeyAgreement.PrivateKey()
     let second = Curve25519.KeyAgreement.PrivateKey()
     let done = DispatchSemaphore(value: 0)
+    let returned = DispatchSemaphore(value: 0)
     let sizes = [
       4, Session.chunkBytes - 1, Session.chunkBytes, Session.chunkBytes + 1,
-      Session.chunkBytes * 5 + 1,
+      // Even a final three-byte chunk starting with 0x52 belongs to the frame.
+      Session.chunkBytes + 3, Session.chunkBytes * 5 + 1,
     ]
     DispatchQueue.global().async {
       defer { done.signal() }
@@ -128,14 +130,21 @@ func streamingTests() throws {
         precondition(host.tileRate == want)
         precondition(host.residuals == (hostV2 && viewerV2 && want != nil))
         if want != nil {
-          for n in sizes {
-            try Data(repeating: UInt8(truncatingIfNeeded: n), count: n).withUnsafeBytes {
+          // Nothing else is being sent on an idle desktop. The viewer must
+          // process a return without waiting for another frame or replying.
+          try host.sendDockReturn(0xffff)
+          precondition(returned.wait(timeout: .now() + 3) == .success)
+          for (i, n) in sizes.enumerated() {
+            try host.sendDockReturn(UInt16(i))
+            try Data(repeating: 0x52, count: n).withUnsafeBytes {
               try host.sendFrame($0)
             }
             let ack = try host.receive(limit: 1)
             precondition(ack == Session.decoded)
           }
           try host.send(Data([1, 2, 3]))
+        } else {
+          rejects { try host.sendDockReturn(1) }
         }
       } catch { fatalError("Test host failed: \(error)") }
     }
@@ -145,17 +154,22 @@ func streamingTests() throws {
     precondition(viewer.tileRate == want)
     precondition(viewer.residuals == (hostV2 && viewerV2 && want != nil))
     if want != nil {
-      for n in sizes {
-        let data = try viewer.receiveFrame()
-        precondition(data == Data(repeating: UInt8(truncatingIfNeeded: n), count: n))
+      var clicks: [UInt16] = []
+      for (i, n) in sizes.enumerated() {
+        let data = try viewer.receiveFrame { id in
+          if id == 0xffff { returned.signal() }
+          clicks.append(id)
+        }
+        precondition(clicks == [UInt16.max] + (0...i).map(UInt16.init))
+        precondition(data == Data(repeating: 0x52, count: n))
         try viewer.send(Session.decoded)
       }
-      rejects { _ = try viewer.receiveFrame() }
+      rejects { _ = try viewer.receiveFrame { _ in fatalError("Unknown Dock return") } }
     }
     precondition(done.wait(timeout: .now() + 5) == .success)
   }
   print(
-    "PASS negotiated 60–240 Hz, mixed tile versions, 0.2 fallback, chunk boundaries and replies")
+    "PASS 60–240 Hz, mixed versions, legacy fallback, chunk boundaries, replies and Dock returns")
 }
 
 func tileTests() throws {

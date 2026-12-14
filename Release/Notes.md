@@ -1,10 +1,8 @@
-Direct Screen Sharing 0.6.0 reduces the delay between a change on your shared desktop and seeing it on your Main Mac.
+Direct Screen Sharing 0.7.0 lets you switch Macs from either Dock.
 
-- Small updates such as a moving text cursor can skip most of the 5K screen.
-- Moving a window while its contents change uses less data while preserving every pixel.
-- On 60 Hz displays the viewer sends decoded images straight to macOS for display. Faster displays keep synchronized Metal rendering.
+Click the other Mac’s icon to open its desktop. Click your Main Mac’s icon in the shared Dock to return to the app you were using. Your session stays connected.
 
-**Update both Macs** to enable faster capture and the new lossless format. You can update them in either order and keep your pairing. Frame rate depends on the app you’re sharing, the display and both Macs. Faster capture can use more power while content moves.
+**Update both Macs** in either order. Switching back requires keyboard and mouse control. Your pairing, Dock icons, and full-screen preference carry over.
 
 **Already paired?** Your Macs update automatically when the session is idle. You can also choose **Check for Updates…** from the menu bar.
 

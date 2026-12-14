@@ -8,6 +8,7 @@ final class Surface: NSView {
   let events = DispatchQueue(label: "input", qos: .userInteractive)
   var session: Session!
   var canControl = false
+  var dockClick = DockClick()
   var buttons = Set<Int>()
   var resuming = false
   var imageRect = CGRect.zero
@@ -60,7 +61,9 @@ final class Surface: NSView {
     let receiver = VideoReceiver(session: session, presenter: presenter, events: events)
     DispatchQueue.global(qos: .userInteractive).async { [weak self] in
       do {
-        try receiver.receive {
+        try receiver.receive(onDockReturn: { id in
+          DispatchQueue.main.async { Controller.shared.handleDockReturn(id, from: session) }
+        }) {
           Logger().notice("First 5K frame decoded")
           DispatchQueue.main.async { [weak self] in
             guard let self, Controller.shared.active === session else { return }
@@ -96,10 +99,15 @@ final class Surface: NSView {
   }
 
   override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-  func send(_ m: Input) {
+  func send(_ input: Input) {
     guard canControl else { return }
     let active = session!
-    events.async {
+    var m = input
+    if m.kind == .up, m.button == 0, active.tileRate != nil {
+      m.dockClick = UInt16.random(in: .min ... .max)
+    }
+    dockClick.observe(m)
+    events.async { [m] in
       do { try active.send(JSONEncoder().encode(m)) } catch {
         report(active, error.localizedDescription)
       }
