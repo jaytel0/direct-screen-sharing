@@ -109,6 +109,7 @@ func pixels() throws {
 @main struct Tests {
   @MainActor static func main() throws {
     try appearanceTests()
+    testBridgeSelection()
     signal(SIGPIPE, SIG_IGN)
     precondition(
       !Beacon(

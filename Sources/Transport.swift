@@ -25,25 +25,8 @@ func randomData(_ count: Int) -> Data {
 }
 
 func bridgeAddress() throws -> String {
-  var start: UnsafeMutablePointer<ifaddrs>?
-  guard getifaddrs(&start) == 0 else { throw Fault.bridge }
-  defer { freeifaddrs(start) }
-  var cur = start
-  while let p = cur {
-    let entry = p.pointee
-    cur = entry.ifa_next
-    if String(cString: entry.ifa_name) == "bridge0", let a = entry.ifa_addr,
-      a.pointee.sa_family == AF_INET
-    {
-      var buf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
-      if getnameinfo(
-        a, socklen_t(a.pointee.sa_len), &buf, socklen_t(buf.count), nil, 0, NI_NUMERICHOST) == 0
-      {
-        return String(cString: buf)
-      }
-    }
-  }
-  throw Fault.bridge
+  guard let endpoint = BridgeEndpoint.current() else { throw Fault.bridge }
+  return endpoint.ip
 }
 
 func address(_ ip: String, _ port: UInt16) throws -> sockaddr_in {
@@ -62,6 +45,7 @@ final class Wire {
   func stop() { shutdown(fd, SHUT_RDWR) }
   static func connect(_ ip: String, listen: Bool) throws -> Wire {
     let localIP = try bridgeAddress()
+    if listen && localIP != ip { throw Fault.bridge }
     let sock = socket(AF_INET, SOCK_STREAM, 0)
     guard sock >= 0 else { throw Fault.bridge }
     var owns = true

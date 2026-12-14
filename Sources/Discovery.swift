@@ -101,10 +101,11 @@ final class Discovery {
     peer = nil
   }
   func poll(_ role: Role, ready: Bool) throws {
-    guard let local = try? bridgeAddress() else {
+    guard let endpoint = BridgeEndpoint.current() else {
       reset()
       throw Fault.bridge
     }
+    let local = endpoint.ip
     if ip != local {
       reset()
       let sock = socket(AF_INET, SOCK_DGRAM, 0)
@@ -134,7 +135,7 @@ final class Discovery {
       lastSent = .distantPast
     }
     if Date().timeIntervalSince(lastSent) > 0.85 {
-      var dest = try address("255.255.255.255", 49378)
+      var dest = try address(endpoint.broadcast, 49378)
       _ = packet.withUnsafeBytes { bytes in
         withUnsafePointer(to: &dest) { p in
           p.withMemoryRebound(to: sockaddr.self, capacity: 1) {
