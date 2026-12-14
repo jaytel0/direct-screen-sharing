@@ -53,6 +53,7 @@ struct Beacon: Codable, Equatable {
   let model: String
   let key: Data
   var tiles: Int? = nil
+  var matchDisplay: Bool? = nil
   // Keep the old symbol for older peers. Only a broad family goes over the
   // cable. An unknown future value must not prevent pairing or load an asset.
   var family: String? = nil
@@ -75,7 +76,7 @@ struct Beacon: Codable, Equatable {
     let family = MacFamily.current
     return Beacon(
       role: role, ready: ready, service: "DSS4", name: name.isEmpty ? "Mac" : name,
-      model: family.symbol, key: key, tiles: 1, family: family.rawValue)
+      model: family.symbol, key: key, tiles: 1, matchDisplay: true, family: family.rawValue)
   }
 }
 

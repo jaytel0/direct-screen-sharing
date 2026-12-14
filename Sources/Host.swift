@@ -10,7 +10,9 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
   var viewerActivity = ViewerActivity()
   let display: CGDirectDisplayID
   var stream: SCStream?
-  private lazy var legacy = Encoder()
+  private var width: Int { session.desktop.pixelsWide }
+  private var height: Int { session.desktop.pixelsHigh }
+  private lazy var legacy = Encoder(session.desktop)
   private var tiles: TileEncoder?
   private var reference: CVPixelBuffer?
   private let mailbox: CaptureMailbox<CVPixelBuffer>
@@ -28,7 +30,9 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
     self.session = session
     controlEnabled = control
     mailbox = CaptureMailbox(limited: session.tileRate != nil)
-    display = makeDisplay(UInt32(session.tileRate ?? 60))
+    display = makeDisplay(
+      UInt32(session.refreshRate), UInt32(session.desktop.pixelsWide),
+      UInt32(session.desktop.pixelsHigh))
     super.init()
   }
   deinit { packed?.deallocate() }
@@ -64,7 +68,8 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
       }
       guard FrameRate.time < deadline else {
         report(
-          session, "The 5K Retina mode is unavailable. Close other virtual displays and try again.")
+          session,
+          "The requested Retina mode is unavailable. Close other virtual displays and try again.")
         return nil
       }
       try await Task.sleep(nanoseconds: 50_000_000)
@@ -89,7 +94,7 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
     try await stream.startCapture()
     let hz = CGDisplayCopyDisplayMode(display)?.refreshRate ?? 0
     Logger().notice(
-      "5K capture active at \(hz, privacy: .public) Hz, tiles \(self.session.tileRate != nil,privacy:.public)"
+      "Display capture active at \(hz, privacy: .public) Hz, tiles \(self.session.tileRate != nil,privacy:.public)"
     )
   }
   func stream(_ stream: SCStream, didStopWithError error: Error) {
@@ -169,11 +174,16 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
     guard session.tileRate != nil else {
       let packet = try image.withPixels { src -> Data in
         guard let base = src.pixels else { throw Fault.invalid }
-        if src.pitch == strideBytes { return legacy.encode(base) }
+        let strideBytes = session.desktop.pitch
+        let frameBytes = session.desktop.bytes
+        let visible = width * 4
+        if src.pitch == strideBytes && visible == strideBytes { return legacy.encode(base) }
         let buffer = packed ?? .allocate(byteCount: frameBytes, alignment: 64)
+        // Never transmit IOSurface padding, even when the pitches match.
+        if packed == nil { memset(buffer, 0, frameBytes) }
         packed = buffer
         for y in 0..<height {
-          memcpy(buffer + y * strideBytes, base + y * src.pitch, strideBytes)
+          memcpy(buffer + y * strideBytes, base + y * src.pitch, visible)
         }
         return legacy.encode(buffer)
       }
@@ -243,8 +253,8 @@ extension CVPixelBuffer {
     }
     defer { CVPixelBufferUnlockBaseAddress(self, .readOnly) }
     let pitch = CVPixelBufferGetBytesPerRow(self)
-    guard let p = CVPixelBufferGetBaseAddress(self), pitch >= strideBytes,
-      CVPixelBufferGetDataSize(self) >= pitch * height
+    guard let p = CVPixelBufferGetBaseAddress(self), pitch >= CVPixelBufferGetWidth(self) * 4,
+      CVPixelBufferGetDataSize(self) >= pitch * CVPixelBufferGetHeight(self)
     else { throw Fault.invalid }
     return try body(DSSImage(pixels: p, pitch: pitch))
   }

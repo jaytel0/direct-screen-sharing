@@ -83,15 +83,18 @@ func inputs() throws {
     precondition(source.phase == result.phase && source.momentumPhase == result.momentumPhase)
   }
 }
-func pixels() throws {
+func pixels(_ desktop: Desktop = .standard) throws {
+  let frameBytes = desktop.bytes
+  let bands = desktop.stripCount
+  let bandBytes = desktop.stripBytes
   let frame = UnsafeMutableRawPointer.allocate(byteCount: frameBytes, alignment: 64)
   let out = UnsafeMutableRawPointer.allocate(byteCount: frameBytes, alignment: 64)
   defer {
     frame.deallocate()
     out.deallocate()
   }
-  let enc = Encoder()
-  let dec = Decoder()
+  let enc = Encoder(desktop)
+  let dec = Decoder(desktop)
   rejects { try dec.decode(Data(count: 4 * bands), into: out) }
   memset(frame, 0x2f, frameBytes)
   for i in 0..<6 {
@@ -109,6 +112,7 @@ func pixels() throws {
 @main struct Tests {
   @MainActor static func main() throws {
     try appearanceTests()
+    try testDesktop()
     signal(SIGPIPE, SIG_IGN)
     precondition(
       !Beacon(

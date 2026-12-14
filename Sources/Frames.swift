@@ -8,8 +8,13 @@ let rowsPerBand = height / bands
 let bandBytes = rowsPerBand * strideBytes
 final class Band {
   var payload = Data()
-  let work = UnsafeMutablePointer<UInt8>.allocate(capacity: bandBytes)
-  let previous = UnsafeMutablePointer<UInt8>.allocate(capacity: bandBytes)
+  let bandBytes: Int
+  let work, previous: UnsafeMutablePointer<UInt8>
+  init(_ size: Int) {
+    bandBytes = size
+    work = .allocate(capacity: size)
+    previous = .allocate(capacity: size)
+  }
   var first = true
   deinit {
     work.deallocate()
@@ -31,9 +36,15 @@ final class Band {
   }
 }
 final class Encoder {
-  let strips = (0..<bands).map { _ in Band() }
+  let strips: [Band]
+  let bands, bandBytes: Int
+  init(_ desktop: Desktop = .standard) {
+    bands = desktop.stripCount
+    bandBytes = desktop.stripBytes
+    strips = (0..<desktop.stripCount).map { _ in Band(desktop.stripBytes) }
+  }
   func encode(_ src: UnsafeRawPointer) -> Data {
-    DispatchQueue.concurrentPerform(iterations: bands) { i in
+    DispatchQueue.concurrentPerform(iterations: bands) { [bandBytes] i in
       self.strips[i].encode((src + i * bandBytes).assumingMemoryBound(to: UInt8.self))
     }
     var data = Data()
@@ -46,7 +57,13 @@ final class Encoder {
   }
 }
 final class Decoder {
-  private let previous = UnsafeMutableRawPointer.allocate(byteCount: frameBytes, alignment: 64)
+  private let previous: UnsafeMutableRawPointer
+  private let bands, bandBytes: Int
+  init(_ desktop: Desktop = .standard) {
+    bands = desktop.stripCount
+    bandBytes = desktop.stripBytes
+    previous = .allocate(byteCount: desktop.bytes, alignment: 64)
+  }
   private var first = true
   deinit { previous.deallocate() }
   func decode(_ data: Data, into dst: UnsafeMutableRawPointer) throws {
@@ -65,7 +82,7 @@ final class Decoder {
       let pieces = ranges
       let lock = NSLock()
       var invalid = false
-      DispatchQueue.concurrentPerform(iterations: bands) { i in
+      DispatchQueue.concurrentPerform(iterations: bands) { [bandBytes] i in
         let range = pieces[i]
         let p = self.previous + i * bandBytes
         let input = b.baseAddress! + range.lowerBound

@@ -154,6 +154,11 @@ final class VideoReceiver {
   }
 
   func receive(firstImage: @escaping () -> Void) throws {
+    let width = session.desktop.pixelsWide
+    let height = session.desktop.pixelsHigh
+    let strideBytes = session.desktop.pitch
+    let frameBytes = session.desktop.bytes
+    let bands = session.desktop.stripCount
     let descriptor = MTLTextureDescriptor.texture2DDescriptor(
       pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false)
     descriptor.storageMode = .shared
@@ -176,7 +181,7 @@ final class VideoReceiver {
       UnsafeMutableRawBufferPointer(start: $0.contents(), count: $0.length)
     }
     let tiles = session.tileRate != nil ? try TileDecoder(buffers: slots) : nil
-    let legacy = tiles == nil ? Decoder() : nil
+    let legacy = tiles == nil ? Decoder(session.desktop) : nil
     let permits = buffers.map { _ in DispatchSemaphore(value: 1) }
     var number = 0
     let decodeRate = FrameRate("Decode")

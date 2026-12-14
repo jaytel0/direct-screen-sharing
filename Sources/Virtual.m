@@ -24,28 +24,30 @@
 @property(readonly) CGDirectDisplayID displayID;
 @end
 static CGVirtualDisplay *display;
-static unsigned int requestedRate;
+static unsigned int requestedRate, requestedWidth, requestedHeight;
 void releaseDisplay(void) { display = nil; }
-CGDirectDisplayID makeDisplay(unsigned int refreshRate) {
+CGDirectDisplayID makeDisplay(unsigned int refreshRate, unsigned int w, unsigned int h) {
   // Keep the desktop (and its windows) on a short authenticated reconnect.
-  if (display && requestedRate == refreshRate &&
+  if (display && requestedRate == refreshRate && requestedWidth == w && requestedHeight == h &&
       CGDisplayIsActive(display.displayID))
     return display.displayID;
   display = nil;
   requestedRate = refreshRate;
+  requestedWidth = w;
+  requestedHeight = h;
   if (!NSClassFromString(@"CGVirtualDisplayMode") ||
       !NSClassFromString(@"CGVirtualDisplaySettings"))
     return 0;
   CGVirtualDisplayDescriptor *d =
       [NSClassFromString(@"CGVirtualDisplayDescriptor") new];
-  d.name = @"Direct 5K";
+  d.name = [NSString stringWithFormat:@"Direct %u × %u", w, h];
   d.queue = dispatch_get_main_queue();
   d.vendorID = 0xF0AD;
   d.productID = 5120;
   d.serialNum = 5710;
-  d.maxPixelsWide = 5120;
-  d.maxPixelsHigh = 2880;
-  d.sizeInMillimeters = CGSizeMake(596.7, 335.7);
+  d.maxPixelsWide = w;
+  d.maxPixelsHigh = h;
+  d.sizeInMillimeters = CGSizeMake(w * 0.11655, h * 0.11655);
   d.redPrimary = CGPointMake(.68, .32);
   d.greenPrimary = CGPointMake(.265, .69);
   d.bluePrimary = CGPointMake(.15, .06);
@@ -56,15 +58,15 @@ CGDirectDisplayID makeDisplay(unsigned int refreshRate) {
       [NSClassFromString(@"CGVirtualDisplaySettings") new];
   settings.hiDPI = 1;
   settings.modes = @[ [[NSClassFromString(@"CGVirtualDisplayMode") alloc]
-      initWithWidth:2560
-             height:1440
+      initWithWidth:w / 2
+             height:h / 2
         refreshRate:refreshRate] ];
   if ([display applySettings:settings])
     return display.displayID;
   if (refreshRate != 60) {
     settings.modes = @[ [[NSClassFromString(@"CGVirtualDisplayMode") alloc]
-        initWithWidth:2560
-               height:1440
+        initWithWidth:w / 2
+               height:h / 2
           refreshRate:60.0] ];
     if ([display applySettings:settings])
       return display.displayID;

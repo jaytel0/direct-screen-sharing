@@ -34,6 +34,8 @@ final class Surface: NSView {
     }
     presenter.layer.contentsScale = window?.backingScaleFactor ?? 2
     presenter.layer.drawableSize = size
+    let width = session.desktop.pixelsWide
+    let height = session.desktop.pixelsHigh
     let scale = min(bounds.width / CGFloat(width), bounds.height / CGFloat(height))
     let w = CGFloat(width) * scale
     let h = CGFloat(height) * scale
@@ -163,6 +165,20 @@ final class Viewer: NSObject, NSWindowDelegate {
   static var targetScreen: NSScreen? {
     NSScreen.screens.first(where: { $0.localizedName.contains("Studio Display") }) ?? NSScreen.main
   }
+  static func desktop(_ screen: NSScreen?) -> Desktop {
+    guard let screen else { return .standard }
+    let size = screen.convertRectToBacking(screen.frame).size
+    return .fit(Int(size.width), Int(size.height))
+  }
+  static func refresh(_ screen: NSScreen?) -> Int {
+    guard let screen else { return 60 }
+    if let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber,
+      let mode = CGDisplayCopyDisplayMode(id.uint32Value), mode.refreshRate > 0
+    {
+      return Int(mode.refreshRate.rounded())
+    }
+    return screen.maximumFramesPerSecond > 0 ? screen.maximumFramesPerSecond : 60
+  }
   var monitor: Any?
   private(set) var changingMode = false
   private var reportedAway: Bool?
@@ -184,7 +200,12 @@ final class Viewer: NSObject, NSWindowDelegate {
     win.title = control ? "Direct Screen Sharing" : "Direct Screen Sharing — View Only"
     win.collectionBehavior = .fullScreenPrimary
     win.contentView = surface
-    win.contentAspectRatio = NSSize(width: 16, height: 9)
+    let size = NSSize(width: session.desktop.pixelsWide, height: session.desktop.pixelsHigh)
+    let scale = min(960 / size.width, 540 / size.height)
+    win.contentAspectRatio = size
+    if window == nil {
+      win.setContentSize(NSSize(width: size.width * scale, height: size.height * scale))
+    }
     win.isReleasedWhenClosed = false
     win.delegate = self
     win.acceptsMouseMovedEvents = true

@@ -168,9 +168,11 @@ final class Session {
   // A nil rate selects the 0.2 wire format. Only switch after *both* ends
   // authenticate support, even if an outdated discovery packet is received.
   private(set) var tileRate: Int?
+  private(set) var desktop = Desktop.standard
+  private(set) var refreshRate = 60
   init(
     _ wire: Wire, identity: Curve25519.KeyAgreement.PrivateKey, peer: Data, host: Bool,
-    offerRate: Int? = nil
+    offerRate: Int? = nil, desktopOffer: Desktop? = nil
   ) throws {
     self.wire = wire
     let other = try Curve25519.KeyAgreement.PublicKey(rawRepresentation: peer)
@@ -191,14 +193,29 @@ final class Session {
     rx = derive(host ? "input" : "display")
     let legacy = Data("ready".utf8)
     let magic = Data("TIL1".utf8)
-    let offer = offerRate.map { UInt8(min(120, max(60, $0))) }
-    try send(offer.map { magic + Data([$0]) } ?? legacy)
+    let sizing = Data("DSP1".utf8)
+    let offer = offerRate.map { UInt8(min(120, max(desktopOffer == nil ? 60 : 24, $0))) }
+    let tag = desktopOffer == nil ? magic : sizing
+    try send(offer.map { tag + Data([$0]) } ?? legacy)
     let answer = try receive(limit: 5)
     if answer != legacy {
-      guard answer.count == 5, answer.starts(with: magic), let rate = answer.last,
-        (60...120).contains(rate)
+      let adaptive = answer.starts(with: sizing)
+      guard answer.count == 5, adaptive || answer.starts(with: magic), let rate = answer.last,
+        ((adaptive ? 24 : 60)...120).contains(rate)
       else { throw Fault.invalid }
-      if let offer { tileRate = Int(min(offer, rate)) }
+      if let offer {
+        refreshRate = Int(min(offer, rate))
+        // Only exchange dimensions after mutual, authenticated support.
+        if adaptive, let desktopOffer {
+          if host {
+            desktop = try Desktop(payload: receive(limit: 4))
+          } else {
+            desktop = desktopOffer
+            try send(desktop.payload)
+          }
+        }
+        if desktop == .standard { tileRate = refreshRate }
+      }
     }
     wire.readTimeout(0)
   }

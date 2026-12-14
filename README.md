@@ -12,7 +12,7 @@
 
 ![Two desktops in Mission Control, one local and one shared](docs/spaces.png)
 
-Keep your display, keyboard, and mouse connected to one Mac. The other appears as a 5K desktop in Mission Control. Swipe between them without swapping cables.
+Keep your display, keyboard, and mouse connected to one Mac. The other appears as a Retina desktop in Mission Control. Swipe between them without swapping cables.
 
 <details>
 <summary>Watch the 25-second demo</summary>
