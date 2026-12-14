@@ -1,8 +1,10 @@
-Your Dock now shows the Mac at the other end of the cable. Pair a MacBook with a Mac mini and the MacBook shows the mini, while the mini shows the laptop.
+Direct Screen Sharing 0.6.0 reduces the delay between a change on your shared desktop and seeing it on your Main Mac.
 
-Direct Screen Sharing recognizes MacBook, Mac mini, and iMac automatically. It remembers the icon across restarts and while disconnected. Other models use the original icon.
+- Small updates such as a moving text cursor can skip most of the 5K screen.
+- Moving a window while its contents change uses less data while preserving every pixel.
+- On 60 Hz displays the viewer sends decoded images straight to macOS for display. Faster displays keep synchronized Metal rendering.
 
-Already picked an icon? Your choice stays in place. Open **Settings…** with **⌘,** and turn on **Match paired Mac** to switch to automatic matching. Update both Macs for the best results.
+**Update both Macs** to enable faster capture and the new lossless format. You can update them in either order and keep your pairing. Frame rate depends on the app you’re sharing, the display and both Macs. Faster capture can use more power while content moves.
 
 **Already paired?** Your Macs update automatically when the session is idle. You can also choose **Check for Updates…** from the menu bar.
 
