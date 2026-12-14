@@ -75,6 +75,24 @@ extension Controller: NSMenuDelegate {
       menu.addItem(withTitle: title, action: selector, keyEquivalent: "").target = self
     }
     add(viewer == nil ? "Open Direct Screen Sharing" : "Show Remote Desktop", #selector(showApp))
+    if let host, host.display != 0, let current = CGDisplayCopyDisplayMode(host.display) {
+      let options = NSMenu()
+      let parent = menu.addItem(withTitle: "Display Scaling", action: nil, keyEquivalent: "")
+      parent.submenu = options
+      let detail = "\(current.pixelWidth) × \(current.pixelHeight) pixels"
+      options.addItem(withTitle: detail, action: nil, keyEquivalent: "")
+      options.addItem(.separator())
+      for mode in host.scaling.modes(for: host.display) {
+        var title = "\(mode.width) × \(mode.height) · HiDPI 2×"
+        if mode.refreshRate > 0 { title += " · \(Int(mode.refreshRate.rounded())) Hz" }
+        let item = options.addItem(
+          withTitle: title, action: #selector(selectScale(_:)), keyEquivalent: "")
+        item.target = self
+        item.tag = Int(host.display)
+        item.representedObject = mode.ioDisplayModeID
+        item.state = mode.ioDisplayModeID == current.ioDisplayModeID ? .on : .off
+      }
+    }
     if pairing != nil {
       add(recovery.paused ? "Resume" : "Pause", #selector(togglePause))
       add("Forget Mac…", #selector(forget))
@@ -97,6 +115,13 @@ extension Controller: NSMenuDelegate {
       menu.addItem(.separator())
       add("Quit Direct Screen Sharing", #selector(quit))
     }
+  }
+  @objc func selectScale(_ item: NSMenuItem) {
+    guard let host, host.display != 0, item.tag == Int(host.display),
+      let id = item.representedObject as? Int32,
+      let mode = host.scaling.modes(for: host.display).first(where: { $0.ioDisplayModeID == id })
+    else { return }
+    if CGDisplaySetDisplayMode(host.display, mode, nil) != .success { NSSound.beep() }
   }
   @objc func quit() { NSApp.terminate(nil) }
   @objc func loginSettings() { SMAppService.openSystemSettingsLoginItems() }

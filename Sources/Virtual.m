@@ -26,7 +26,9 @@
 static CGVirtualDisplay *display;
 static unsigned int requestedRate;
 void releaseDisplay(void) { display = nil; }
-CGDirectDisplayID makeDisplay(unsigned int refreshRate) {
+CGDirectDisplayID makeDisplay(unsigned int refreshRate,
+                              const CGSize *sizes, size_t count) {
+  if (!sizes || !count) return 0;
   // Keep the desktop (and its windows) on a short authenticated reconnect.
   if (display && requestedRate == refreshRate &&
       CGDisplayIsActive(display.displayID))
@@ -55,19 +57,27 @@ CGDirectDisplayID makeDisplay(unsigned int refreshRate) {
   CGVirtualDisplaySettings *settings =
       [NSClassFromString(@"CGVirtualDisplaySettings") new];
   settings.hiDPI = 1;
-  settings.modes = @[ [[NSClassFromString(@"CGVirtualDisplayMode") alloc]
-      initWithWidth:2560
-             height:1440
-        refreshRate:refreshRate] ];
-  if ([display applySettings:settings])
-    return display.displayID;
-  if (refreshRate != 60) {
-    settings.modes = @[ [[NSClassFromString(@"CGVirtualDisplayMode") alloc]
-        initWithWidth:2560
-               height:1440
-          refreshRate:60.0] ];
-    if ([display applySettings:settings])
-      return display.displayID;
+  for (unsigned attempt = 0; attempt < 2; attempt++) {
+    unsigned hz = attempt == 0 ? refreshRate : 60;
+    NSMutableArray *modes = [NSMutableArray array];
+    for (size_t i = 0; i < count; i++) {
+      id mode = [[NSClassFromString(@"CGVirtualDisplayMode") alloc]
+          initWithWidth:(unsigned)sizes[i].width
+                 height:(unsigned)sizes[i].height
+            refreshRate:hz];
+      if (mode) [modes addObject:mode];
+      else if (i == 0) break;
+    }
+    if (modes.count) {
+      settings.modes = modes;
+      if ([display applySettings:settings]) return display.displayID;
+      // Some systems only accept a single virtual display mode.
+      if (modes.count > 1) {
+        settings.modes = @[modes.firstObject];
+        if ([display applySettings:settings]) return display.displayID;
+      }
+    }
+    if (hz == 60) break;
   }
   display = nil;
   return 0;

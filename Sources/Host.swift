@@ -9,6 +9,7 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
   let control = Control()
   var viewerActivity = ViewerActivity()
   let display: CGDirectDisplayID
+  let scaling: HiDPI
   var stream: SCStream?
   private lazy var legacy = Encoder()
   private var tiles: TileEncoder?
@@ -28,7 +29,9 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
     self.session = session
     controlEnabled = control
     mailbox = CaptureMailbox(limited: session.tileRate != nil)
-    display = makeDisplay(UInt32(session.tileRate ?? 60))
+    scaling = HiDPI(width: width, height: height)
+    let sizes = scaling.sizes.map { CGSize(width: $0.w, height: $0.h) }
+    display = makeDisplay(UInt32(session.tileRate ?? 60), sizes, sizes.count)
     super.init()
   }
   deinit { packed?.deallocate() }
@@ -52,9 +55,7 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
   @MainActor private func readyScreen() async throws -> SCDisplay? {
     let deadline = FrameRate.time + 3
     while Controller.shared.active === session {
-      if let m = CGDisplayCopyDisplayMode(display), m.pixelWidth == width,
-        m.pixelHeight == height, m.width == width / 2, m.height == height / 2
-      {
+      if let m = CGDisplayCopyDisplayMode(display), scaling.supports(m) {
         let content = try await SCShareableContent.excludingDesktopWindows(
           false, onScreenWindowsOnly: true)
         guard Controller.shared.active === session else { return nil }
@@ -74,6 +75,8 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
   @MainActor private func start(_ screen: SCDisplay) async throws {
     let filter = SCContentFilter(display: screen, excludingWindows: [])
     let c = SCStreamConfiguration()
+    c.scalesToFit = true
+    c.preservesAspectRatio = true
     c.width = width
     c.height = height
     c.pixelFormat = kCVPixelFormatType_32BGRA
@@ -139,7 +142,9 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
     let origin = displayTime.flatMap { $0 > 0 && $0 <= now ? $0 : nil } ?? now
     captureRate.mark(at: now, started: origin)
     let damage: Damage
-    if compareAll || now - lastScan >= 1 {
+    // Source-space dirty rectangles cannot safely index scaled output tiles.
+    let scaled = (a[.contentScale] as? NSNumber)?.doubleValue != 1
+    if compareAll || scaled || now - lastScan >= 1 {
       damage = .full
       lastScan = now
       compareAll = false

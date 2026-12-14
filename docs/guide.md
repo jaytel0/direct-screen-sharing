@@ -74,3 +74,9 @@ open build
 The first build downloads a pinned, checksum-verified copy of [Sparkle](https://sparkle-project.org/). Local builds use ad hoc signing with automatic updates disabled. Run `make benchmark` to compare 100 synthetic 5K window moves with the earlier codec, or `make test-update` to test installation on a disposable app.
 
 [Publishing instructions](../Release/README.md) · [MIT license](../LICENSE)
+
+### Adjusting text size on the shared desktop
+
+During a session, open the app’s menu bar icon on the Secondary Mac and choose **Display Scaling**. The checkmark identifies the active virtual display mode. Smaller logical sizes make text and controls larger. The top item shows the current backing pixel dimensions. A 2560 × 1440 HiDPI desktop, for example, renders at 5120 × 2880 pixels.
+
+Only matching 2× modes reported by macOS appear. Available sizes vary by system. The original mode is the largest option. Scaling keeps the stream dimensions fixed, so smaller modes may look softer and require more work during capture. The menu changes only the shared virtual display.
