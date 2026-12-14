@@ -93,7 +93,11 @@ struct DockClick {
     if id != nil { time = now ?? ProcessInfo.processInfo.systemUptime }
   }
 
-  mutating func take(at now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> UInt16? {
+  mutating func take(
+    matching expected: UInt16? = nil, at now: TimeInterval = ProcessInfo.processInfo.systemUptime
+  ) -> UInt16? {
+    // A delayed reply to an earlier click must not consume a newer one.
+    if let expected, expected != id { return nil }
     defer { id = nil }
     return (0..<1.5).contains(now - time) ? id : nil
   }

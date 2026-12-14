@@ -116,7 +116,9 @@ func dockClickTests() throws {
   precondition(pending.take(at: 5.5) == nil)
   pending.observe(click, at: 6)
   pending.observe(Input(kind: .up, dockClick: 0), at: 6.1)
-  precondition(pending.take(at: 6.2) == 0)
+  precondition(pending.take(matching: 0xabcd, at: 6.2) == nil)
+  precondition(pending.take(matching: 0, at: 6.3) == 0)
+  precondition(pending.take(matching: 0, at: 6.4) == nil)
   print("PASS one-use Dock returns, old peers, motion, stale clicks and interrupted input")
 }
 

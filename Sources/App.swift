@@ -480,7 +480,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
   @MainActor func handleDockReturn(_ id: UInt16, from session: Session) {
     guard active === session, let viewer, viewer.surface.session === session,
-      viewer.surface.canControl, viewer.surface.dockClick.take() == id,
+      viewer.surface.canControl, viewer.surface.dockClick.take(matching: id) != nil,
       !waiting, !sleeping, !hiddenViewer, !viewer.changingMode,
       viewer.win.isKeyWindow, viewer.win.isOnActiveSpace, viewer.surface.buttons.isEmpty,
       NSApp.modalWindow == nil
