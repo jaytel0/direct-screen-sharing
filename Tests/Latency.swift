@@ -134,3 +134,56 @@ func residualTests() throws {
   precondition(compact >= 14)
   print("PASS padded 5K motion with live edits and nonsequential buffer reuse")
 }
+
+// The system often reports a whole window or screen for one typed letter. The
+// result must be the same as for exact damage.
+func coarseDamageTests() throws {
+  let pitch = strideBytes + 64
+  let image = UnsafeMutableRawPointer.allocate(byteCount: pitch * height, alignment: 64)
+  let previous = UnsafeMutableRawPointer.allocate(byteCount: pitch * height, alignment: 64)
+  let slots = (0..<2).map { _ in
+    UnsafeMutableRawBufferPointer.allocate(byteCount: frameBytes, alignment: 64)
+  }
+  defer {
+    image.deallocate()
+    previous.deallocate()
+    for slot in slots { slot.deallocate() }
+  }
+  for y in 0..<height {
+    let row = (image + y * pitch).assumingMemoryBound(to: UInt32.self)
+    for x in 0..<width {
+      row[x] = 0xff00_0000 | UInt32((x / 9 &* 7919) ^ (y / 17 &* 104_729)) & 0xff_ffff
+    }
+  }
+  memcpy(previous, image, pitch * height)
+  let exact = try TileEncoder(residuals: true)
+  let coarse = try TileEncoder(residuals: true)
+  let decoder = try TileDecoder(buffers: slots, residuals: true)
+  let now = DSSImage(pixels: image, pitch: pitch)
+  let old = DSSImage(pixels: previous, pitch: pitch)
+  try decoder.decode(Data(try coarse.encode(now, previous: nil, damage: .full)), into: 0)
+  // Nothing changed, first and last pixel, and one letter across two tiles.
+  let still = try coarse.encode(now, previous: old, damage: .full).count
+  precondition(still == DSSHeaderBytes)
+  let letter = CGRect(x: 1270, y: 636, width: 18, height: 30)
+  let corners = [
+    CGRect(x: 0, y: 0, width: 1, height: 1),
+    CGRect(x: width - 1, y: height - 1, width: 1, height: 1),
+  ]
+  for rect in corners + [letter] {
+    for y in Int(rect.minY)..<Int(rect.maxY) {
+      let row = (image + y * pitch).assumingMemoryBound(to: UInt32.self)
+      for x in Int(rect.minX)..<Int(rect.maxX) { row[x] ^= 0x55_aa33 }
+    }
+  }
+  let small = Data(
+    try exact.encode(now, previous: old, damage: Damage(rects: corners + [letter])))
+  let full = Data(try coarse.encode(now, previous: old, damage: .full))
+  precondition(small == full && full.count < 8192)
+  try decoder.decode(full, into: 1)
+  for y in 0..<height {
+    precondition(
+      memcmp(image + y * pitch, slots[1].baseAddress! + y * strideBytes, strideBytes) == 0)
+  }
+  print("PASS whole-screen damage costs no extra data and stays lossless")
+}

@@ -469,6 +469,7 @@ typedef struct {
 struct DSSTiles {
   DSSImage image, previous;
   const uint64_t *dirty;
+  uint64_t changed[Rows];
   Motion shift;
   bool predict;
   int table[Entries];
@@ -553,18 +554,34 @@ static size_t prediction(Lane *lane, uint8_t *out, const uint8_t *src,
                                    lane->scratch, COMPRESSION_LZ4_RAW);
 }
 
+// Reported damage is often a whole window or the whole screen for one caret.
+// Keep only the tiles whose pixels differ, so the motion search and the
+// encoder both see the real change. Read each line once, in memory order.
+static void compareRow(void *context, size_t row) {
+  DSSTiles *t = context;
+  DSSImage now = t->image, old = t->previous;
+  const uint64_t dirty = t->dirty[row] & columnMask;
+  uint64_t changed = 0;
+  for (int j = 0; j < H && changed != dirty; ++j) {
+    const uint8_t *a = at(now, 0, (int)row * H + j);
+    const uint8_t *b = at(old, 0, (int)row * H + j);
+    if (dirty == columnMask && !memcmp(a, b, Pitch))
+      continue;
+    for (uint64_t rest = dirty & ~changed; rest; rest &= rest - 1) {
+      int col = __builtin_ctzll(rest);
+      if (memcmp(a + col * W * 4, b + col * W * 4, W * 4))
+        changed |= 1ULL << col;
+    }
+  }
+  t->changed[row] = changed;
+}
+
 static void encodeRow(void *context, size_t row) {
   DSSTiles *t = context;
   Lane *lane = &t->lanes[row];
   size_t size = 0;
   DSSImage now = t->image, old = t->previous;
   const int dx = t->shift.dx, dy = t->shift.dy;
-  if (old.pixels && now.pitch == Pitch && old.pitch == Pitch &&
-      (t->dirty[row] & columnMask) == columnMask &&
-      !memcmp(at(now, 0, row * H), at(old, 0, row * H), Pitch * H)) {
-    lane->size = 0;
-    return;
-  }
   for (int col = 0; col < Columns; ++col) {
     if (old.pixels && !(t->dirty[row] & (1ULL << col)))
       continue;
@@ -637,6 +654,14 @@ static void applyRows(uint64_t rows, void *context,
   }
 }
 
+static uint64_t dirtyRows(const uint64_t *masks) {
+  uint64_t rows = 0;
+  for (int i = 0; i < Rows; i++)
+    if (masks[i] & columnMask)
+      rows |= 1ULL << i;
+  return rows;
+}
+
 size_t DSSEncode(DSSTiles *t, DSSImage image, DSSImage previous,
                  const uint64_t *dirty, const void **output) {
   if (!t || !dirty || !output || !image.pixels || image.pitch < Pitch ||
@@ -645,12 +670,17 @@ size_t DSSEncode(DSSTiles *t, DSSImage image, DSSImage previous,
   t->image = image;
   t->previous = previous;
   t->dirty = dirty;
-  t->shift = translation(image, previous, dirty, t->table, t->shift);
-  memcpy(t->packet, &t->shift, sizeof(Motion));
   uint64_t rows = 0;
-  for (int i = 0; i < Rows; i++)
-    if (!previous.pixels || (dirty[i] & columnMask))
-      rows |= 1ULL << i;
+  if (previous.pixels) {
+    memset(t->changed, 0, sizeof(t->changed));
+    applyRows(dirtyRows(dirty), t, compareRow);
+    t->dirty = t->changed;
+    rows = dirtyRows(t->changed);
+  } else {
+    rows = (1ULL << Rows) - 1;
+  }
+  t->shift = translation(image, previous, t->dirty, t->table, t->shift);
+  memcpy(t->packet, &t->shift, sizeof(Motion));
   applyRows(rows, t, encodeRow);
   t->image = t->previous = (DSSImage){0};
   t->dirty = NULL;

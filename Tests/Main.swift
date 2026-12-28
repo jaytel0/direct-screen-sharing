@@ -215,6 +215,7 @@ func pixels() throws {
     maintenanceTests()
     try tileTests()
     try residualTests()
+    try coarseDamageTests()
     try displayBufferTests()
     try pixels()
     print("PASS lossless 5K, reuse, noise, last pixel, truncation and invalid lengths")
