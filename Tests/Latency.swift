@@ -234,10 +234,33 @@ func coarseDamageTests() throws {
     try exact.encode(now, previous: old, damage: Damage(rects: corners + [letter])))
   let full = Data(try coarse.encode(now, previous: old, damage: .full))
   precondition(small == full && full.count < 8192)
-  try decoder.decode(full, into: 1)
-  for y in 0..<height {
-    precondition(
-      memcmp(image + y * pitch, slots[1].baseAddress! + y * strideBytes, strideBytes) == 0)
+  func verify(_ packet: Data, in slot: Int) throws {
+    try decoder.decode(packet, into: slot)
+    for y in 0..<height {
+      precondition(
+        memcmp(image + y * pitch, slots[slot].baseAddress! + y * strideBytes, strideBytes) == 0)
+    }
   }
-  print("PASS whole-screen damage costs no extra data and stays lossless")
+  try verify(full, in: 1)
+
+  // A continuing scroll can skip the preliminary comparison. Keep the
+  // unscrolled border intact, then stop abruptly and edit its last pixel.
+  let region = CGRect(x: 256, y: 64, width: width - 512, height: height - 128)
+  for frame in 0..<2 {
+    memcpy(previous, image, pitch * height)
+    for y in Int(region.minY)..<Int(region.maxY) {
+      let offset = y * pitch + Int(region.minX) * 4
+      memcpy(image + offset, previous + offset + 37 * pitch, Int(region.width) * 4)
+    }
+    let damage: Damage = frame == 0 ? .full : Damage(rects: [region])
+    let scroll = Data(try coarse.encode(now, previous: old, damage: damage))
+    try verify(scroll, in: frame)
+  }
+  memcpy(previous, image, pitch * height)
+  let last = image + (height - 1) * pitch + (width - 1) * 4
+  last.assumingMemoryBound(to: UInt32.self).pointee ^= 0x55_aa33
+  let stopped = Data(try coarse.encode(now, previous: old, damage: .full))
+  precondition(stopped.count == 16)
+  try verify(stopped, in: 0)
+  print("PASS coarse damage, consecutive scrolls and a single-pixel edit after motion")
 }

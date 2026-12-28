@@ -229,8 +229,12 @@ static inline bool contrast(const uint8_t *p) {
   }
   return false;
 }
+// A coprime stride visits the whole grid before repeating.
+static inline int sampleTile(int i) { return (i * 487 + 939) % (Rows * Columns); }
+
 static Motion translation(DSSImage now, DSSImage old, const uint64_t *dirty,
-                          int *table, Motion hint) {
+                          int *table, Motion hint, bool *strongMotion) {
+  *strongMotion = false;
   Motion none = {0};
   if (!old.pixels)
     return none;
@@ -240,12 +244,11 @@ static Motion translation(DSSImage now, DSSImage old, const uint64_t *dirty,
   if (area < 8)
     return none;
 
-  // A coprime stride walks the entire grid before repeating. Each 32x4
-  // sample fits inside its tile, including the last row and column.
+  // Each 32x4 sample fits inside its tile, including the last row and column.
   Votes votes = {0};
   int examined = 0;
   for (int i = 0; i < Rows * Columns && votes.count < SampleLimit; ++i) {
-    int id = (i * 487 + 939) % (Rows * Columns);
+    int id = sampleTile(i);
     int col = id % Columns, row = id / Columns;
     if (!(dirty[row] & (1ULL << col)))
       continue;
@@ -259,6 +262,9 @@ static Motion translation(DSSImage now, DSSImage old, const uint64_t *dirty,
   }
   if (!votes.count)
     return none;
+  // Before the wide fallback, successful probes agree on at least 85%
+  // of samples. Require enough evidence before reusing that signal.
+  *strongMotion = votes.count >= SampleLimit / 2;
   if (consider(&votes, now, old, hint))
     return votes.best;
   // Check vertical scrolling and short drags first.
@@ -312,6 +318,8 @@ static Motion translation(DSSImage now, DSSImage old, const uint64_t *dirty,
   next:;
   }
 
+  // The wide search can settle for a weaker estimate.
+  *strongMotion = false;
   // A scene cut or a video can change almost every sample. Small static
   // borders used to force the full landmark sweep even when all eight
   // probes failed. Keep searching for any motion hint or sparse pattern.
@@ -478,6 +486,7 @@ struct DSSTiles {
   uint64_t changed[Rows];
   Motion shift;
   bool predict;
+  bool strongMotion;
   int table[Entries];
   Lane lanes[Rows];
   uint8_t packet[DSSPacketLimit];
@@ -590,6 +599,15 @@ static void encodeRow(void *context, size_t row) {
   size_t size = 0;
   DSSImage now = t->image, old = t->previous;
   const int dx = t->shift.dx, dy = t->shift.dy;
+  // The direct motion path skips compareRow. Discard unchanged bands in
+  // one contiguous read before checking individual shifted tiles.
+  if (old.pixels && t->dirty != t->changed && now.pitch == Pitch &&
+      old.pitch == Pitch &&
+      (t->dirty[row] & columnMask) == columnMask &&
+      !memcmp(at(now, 0, row * H), at(old, 0, row * H), Pitch * H)) {
+    lane->size = 0;
+    return;
+  }
   for (int col = 0; col < Columns; ++col) {
     if (old.pixels && !(t->dirty[row] & (1ULL << col)))
       continue;
@@ -670,6 +688,25 @@ static uint64_t dirtyRows(const uint64_t *masks) {
   return rows;
 }
 
+// During a continuing drag or scroll, encodeRow already verifies each
+// dirty tile. After strong motion, sample at most 4 KiB per surface to
+// decide if another full comparison is worthwhile. Misses only affect
+// the search strategy, never which pixels are verified.
+static bool widespreadChanges(DSSImage now, DSSImage old,
+                              const uint64_t *dirty) {
+  int changes = 0;
+  for (int i = 0; i < 64; i++) {
+    int id = sampleTile(i);
+    int col = id % Columns, row = id / Columns;
+    if (!(dirty[row] & (1ULL << col)))
+      continue;
+    int x = col * W + W / 2, y = row * H + H / 2;
+    if (memcmp(at(now, x, y), at(old, x, y), 64) && ++changes >= 6)
+      return true;
+  }
+  return false;
+}
+
 size_t DSSEncode(DSSTiles *t, DSSImage image, DSSImage previous,
                  const uint64_t *dirty, const void **output) {
   if (!t || !dirty || !output || !image.pixels || image.pitch < Pitch ||
@@ -678,16 +715,15 @@ size_t DSSEncode(DSSTiles *t, DSSImage image, DSSImage previous,
   t->image = image;
   t->previous = previous;
   t->dirty = dirty;
-  uint64_t rows = 0;
-  if (previous.pixels) {
+  if (previous.pixels &&
+      !(t->strongMotion && widespreadChanges(image, previous, dirty))) {
     memset(t->changed, 0, sizeof(t->changed));
     applyRows(dirtyRows(dirty), t, compareRow);
     t->dirty = t->changed;
-    rows = dirtyRows(t->changed);
-  } else {
-    rows = (1ULL << Rows) - 1;
   }
-  t->shift = translation(image, previous, t->dirty, t->table, t->shift);
+  uint64_t rows = previous.pixels ? dirtyRows(t->dirty) : (1ULL << Rows) - 1;
+  t->shift = translation(image, previous, t->dirty, t->table, t->shift,
+                         &t->strongMotion);
   memcpy(t->packet, &t->shift, sizeof(Motion));
   applyRows(rows, t, encodeRow);
   t->image = t->previous = (DSSImage){0};
