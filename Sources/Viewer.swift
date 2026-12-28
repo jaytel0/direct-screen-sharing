@@ -8,6 +8,7 @@ final class Surface: NSView {
   let events = DispatchQueue(label: "input", qos: .userInteractive)
   var session: Session!
   var canControl = false
+  var dockClick = DockClick()
   var buttons = Set<Int>()
   var resuming = false
   var imageRect = CGRect.zero
@@ -15,10 +16,8 @@ final class Surface: NSView {
   override var acceptsFirstResponder: Bool { true }
   override var isOpaque: Bool { true }
 
-  func setup() throws {
-    let presenter = try Presenter { number, _ in
-      if number == 0 { Logger().notice("First 5K frame presented") }
-    }
+  func setup(screen: NSScreen?) throws {
+    let presenter = try Presenter(refreshRate: screen?.maximumFramesPerSecond ?? 60)
     self.presenter = presenter
     wantsLayer = true
     layer = presenter.layer
@@ -32,8 +31,7 @@ final class Surface: NSView {
       presenter.resize(nil)
       return
     }
-    presenter.layer.contentsScale = window?.backingScaleFactor ?? 2
-    presenter.layer.drawableSize = size
+    presenter.layout(size: size, scale: window?.backingScaleFactor ?? 2)
     let scale = min(bounds.width / CGFloat(width), bounds.height / CGFloat(height))
     let w = CGFloat(width) * scale
     let h = CGFloat(height) * scale
@@ -63,7 +61,10 @@ final class Surface: NSView {
     let receiver = VideoReceiver(session: session, presenter: presenter, events: events)
     DispatchQueue.global(qos: .userInteractive).async { [weak self] in
       do {
-        try receiver.receive {
+        try receiver.receive(onDockReturn: { id in
+          DispatchQueue.main.async { Controller.shared.handleDockReturn(id, from: session) }
+        }) {
+          Logger().notice("First 5K frame decoded")
           DispatchQueue.main.async { [weak self] in
             guard let self, Controller.shared.active === session else { return }
             Controller.shared.waiting = false
@@ -98,10 +99,15 @@ final class Surface: NSView {
   }
 
   override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-  func send(_ m: Input) {
+  func send(_ input: Input) {
     guard canControl else { return }
     let active = session!
-    events.async {
+    var m = input
+    if m.kind == .up, m.button == 0, active.tileRate != nil {
+      m.dockClick = UInt16.random(in: .min ... .max)
+    }
+    dockClick.observe(m)
+    events.async { [m] in
       do { try active.send(JSONEncoder().encode(m)) } catch {
         report(active, error.localizedDescription)
       }
@@ -177,14 +183,14 @@ final class Viewer: NSObject, NSWindowDelegate {
         backing: .buffered, defer: false,
         screen: Self.targetScreen)
     super.init()
-    try surface.setup()
+    try surface.setup(screen: win.screen ?? Self.targetScreen)
     surface.resuming = window != nil
     surface.session = session
     surface.canControl = control
     win.title =
       control
       ? "Direct Screen Sharing"
-      : NSLocalizedString("Direct Screen Sharing — View Only", comment: "")
+      : String(localized: "Direct Screen Sharing — View Only")
     win.collectionBehavior = .fullScreenPrimary
     win.contentView = surface
     win.contentAspectRatio = NSSize(width: 16, height: 9)

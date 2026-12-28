@@ -83,6 +83,45 @@ func inputs() throws {
     precondition(source.phase == result.phase && source.momentumPhase == result.momentumPhase)
   }
 }
+
+func dockClickTests() throws {
+  let encoder = JSONEncoder()
+  let decoder = JSONDecoder()
+  let legacy = try decoder.decode(Input.self, from: encoder.encode(Input(kind: .up)))
+  precondition(legacy.dockClick == nil)
+  var pending = DockClick()
+  pending.observe(legacy, at: 1)
+  precondition(pending.take(at: 1.1) == nil)
+  let click = Input(kind: .up, dockClick: 0xabcd)
+  struct OldInput: Decodable {
+    let kind: Input.Kind
+    let button: UInt32
+  }
+  let previous = try decoder.decode(OldInput.self, from: encoder.encode(click))
+  precondition(previous.kind == .up && previous.button == 0)
+  let current = try decoder.decode(Input.self, from: encoder.encode(click))
+  precondition(current.valid && current.dockClick == click.dockClick)
+  precondition(!Input(kind: .down, dockClick: 1).valid)
+  precondition(!Input(kind: .up, button: 1, dockClick: 1).valid)
+  pending.observe(current, at: 2)
+  pending.observe(Input(kind: .move), at: 2.1)
+  precondition(pending.take(at: 2.2) == 0xabcd)
+  precondition(pending.take(at: 2.3) == nil)
+  for kind: Input.Kind in [.down, .drag, .up, .scroll, .keyDown, .flags, .release] {
+    pending.observe(current, at: 3)
+    pending.observe(Input(kind: kind), at: 3.1)
+    precondition(pending.take(at: 3.2) == nil)
+  }
+  pending.observe(click, at: 4)
+  precondition(pending.take(at: 5.5) == nil)
+  pending.observe(click, at: 6)
+  pending.observe(Input(kind: .up, dockClick: 0), at: 6.1)
+  precondition(pending.take(matching: 0xabcd, at: 6.2) == nil)
+  precondition(pending.take(matching: 0, at: 6.3) == 0)
+  precondition(pending.take(matching: 0, at: 6.4) == nil)
+  print("PASS one-use Dock returns, old peers, motion, stale clicks and interrupted input")
+}
+
 func pixels() throws {
   let frame = UnsafeMutableRawPointer.allocate(byteCount: frameBytes, alignment: 64)
   let out = UnsafeMutableRawPointer.allocate(byteCount: frameBytes, alignment: 64)
@@ -109,6 +148,8 @@ func pixels() throws {
 @main struct Tests {
   @MainActor static func main() throws {
     try appearanceTests()
+    try localizationTests()
+    try testBridgeSelection()
     signal(SIGPIPE, SIG_IGN)
     precondition(
       !Beacon(
@@ -167,10 +208,13 @@ func pixels() throws {
     try pair(true)
     print("PASS discovery validation, roles, mutual authentication, corruption, disconnect")
     try inputs()
+    try dockClickTests()
     print("PASS pointer, key, drag, scroll axes, phases, momentum, invalid ranges")
     try streamingTests()
     maintenanceTests()
     try tileTests()
+    try residualTests()
+    try displayBufferTests()
     try pixels()
     print("PASS lossless 5K, reuse, noise, last pixel, truncation and invalid lengths")
   }

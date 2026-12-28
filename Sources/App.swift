@@ -96,15 +96,19 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
   var sessionActivity: NSObjectProtocol?
   var hiddenViewer = false
   var viewerMode = ViewerMode()
+  private var lastLocalApp: NSRunningApplication?
   var control = NSButton(
-    checkboxWithTitle: NSLocalizedString("Allow keyboard and mouse", comment: ""), target: nil,
-    action: nil)
+    checkboxWithTitle: String(localized: "Allow keyboard and mouse"), target: nil, action: nil)
   var alertText: String?
   var configuring = false
 
   var started = Date()
   var waiting = false
   func applicationWillFinishLaunching(_ notification: Notification) {
+    rememberLocalApp(NSWorkspace.shared.frontmostApplication)
+    NSWorkspace.shared.notificationCenter.addObserver(
+      self, selector: #selector(appActivated), name: NSWorkspace.didActivateApplicationNotification,
+      object: nil)
     // Start as an agent so Launch Services never adds a hidden Dock icon
     // back on reopen. Promote to a normal app by default.
     if appearance.showInDock { NSApp.setActivationPolicy(.regular) }
@@ -120,7 +124,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     let main = submenu("Direct Screen Sharing")
     main.addItem(
-      withTitle: NSLocalizedString("Settings…", comment: ""), action: #selector(showSettings),
+      withTitle: String(localized: "Settings…"), action: #selector(showSettings),
       keyEquivalent: ","
     )
     .target = self
@@ -131,27 +135,27 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     updates?.addItems(to: main)
     if updates != nil { main.addItem(.separator()) }
     main.addItem(
-      withTitle: NSLocalizedString("Change Mac Role…", comment: ""), action: #selector(choose),
+      withTitle: String(localized: "Change Mac Role…"), action: #selector(choose),
       keyEquivalent: ""
     ).target = self
     main.addItem(
-      withTitle: NSLocalizedString("Forget Mac…", comment: ""), action: #selector(forget),
+      withTitle: String(localized: "Forget Mac…"), action: #selector(forget),
       keyEquivalent: ""
     )
     .target = self
     main.addItem(.separator())
     main.addItem(
-      withTitle: NSLocalizedString("Quit Direct Screen Sharing", comment: ""),
+      withTitle: String(localized: "Quit Direct Screen Sharing"),
       action: #selector(NSApplication.terminate(_:)),
       keyEquivalent: "q")
-    let view = submenu(NSLocalizedString("Window", comment: ""))
+    let view = submenu(String(localized: "Window"))
     view.addItem(
-      withTitle: NSLocalizedString("Toggle Full Screen", comment: ""),
+      withTitle: String(localized: "Toggle Full Screen"),
       action: #selector(NSWindow.toggleFullScreen(_:)),
       keyEquivalent: "f"
     ).keyEquivalentModifierMask = [.command, .control]
     view.addItem(
-      withTitle: NSLocalizedString("Close", comment: ""),
+      withTitle: String(localized: "Close"),
       action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
     NSApp.mainMenu = bar
     window.title = "Direct Screen Sharing"
@@ -270,8 +274,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     choosing = true
     configuring = false
     heading(
-      NSLocalizedString("Which Mac is this?", comment: ""),
-      NSLocalizedString("The app opens at login and reconnects automatically.", comment: "")
+      String(localized: "Which Mac is this?"),
+      String(localized: "The app opens at login and reconnects automatically.")
     )
     stack.addArrangedSubview(RoleButton(.main, target: self, action: #selector(selectRole(_:))))
     stack.addArrangedSubview(
@@ -309,66 +313,66 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     if let pairing {
       if recovery.paused {
         heading(
-          NSLocalizedString("Sharing paused", comment: ""),
-          NSLocalizedString("This Mac is still paired.", comment: ""),
+          String(localized: "Sharing paused"),
+          String(localized: "This Mac is still paired."),
           model: previous?.info.model ?? "desktopcomputer", linked: false)
         row([
-          button(NSLocalizedString("Resume", comment: ""), #selector(togglePause), primary: true)
+          button(String(localized: "Resume"), #selector(togglePause), primary: true)
         ])
       } else if let peer = previous, peer.info.key != pairing.remoteKey {
         heading(
-          NSLocalizedString("Different Mac detected", comment: ""),
-          NSLocalizedString(
-            "The connected Mac doesn’t match the saved pairing. To switch Macs, forget the old pairing first.",
-            comment: ""),
+          String(localized: "Different Mac detected"),
+          String(
+            localized:
+              "The connected Mac doesn’t match the saved pairing. To switch Macs, forget the old pairing first."
+          ),
           model: peer.info.model, linked: false)
       } else {
         heading(
-          previous?.info.name ?? NSLocalizedString("Waiting for your Mac", comment: ""),
+          previous?.info.name ?? String(localized: "Waiting for your Mac"),
           previous == nil
-            ? NSLocalizedString(
-              "Sharing resumes automatically when the two Macs are connected.", comment: "")
+            ? String(localized: "Sharing resumes automatically when the two Macs are connected.")
             : role == .main
               ? (previous?.info.ready == true
-                ? NSLocalizedString("Reconnecting over Thunderbolt…", comment: "")
-                : NSLocalizedString("Waiting for the Secondary Mac…", comment: ""))
-              : NSLocalizedString("Paired. This Mac is ready to share.", comment: ""),
+                ? String(localized: "Reconnecting over Thunderbolt…")
+                : String(localized: "Waiting for the Secondary Mac…"))
+              : String(localized: "Paired. This Mac is ready to share."),
           model: previous?.info.model ?? "desktopcomputer", linked: previous != nil)
-        row([button(NSLocalizedString("Pause", comment: ""), #selector(togglePause))])
+        row([button(String(localized: "Pause"), #selector(togglePause))])
       }
-      link(NSLocalizedString("Forget Mac…", comment: ""), #selector(forget))
+      link(String(localized: "Forget Mac…"), #selector(forget))
       return
     }
     if let peer = previous, peer.info.role == role {
       heading(
-        NSLocalizedString("Both Macs are set as ", comment: "") + role.title,
-        NSLocalizedString(
-          "Change the role on one Mac. The Main Mac controls the Secondary Mac.", comment: ""),
+        String(localized: "Both Macs are set as \(role.title)"),
+        String(localized: "Change the role on one Mac. The Main Mac controls the Secondary Mac."),
         model: peer.info.model)
     } else if role == .main {
       if let peer = previous {
         if peer.info.ready {
           heading(
             peer.info.name,
-            NSLocalizedString("Pair once to connect automatically over Thunderbolt.", comment: ""),
+            String(localized: "Pair once to connect automatically over Thunderbolt."),
             model: peer.info.model)
-          row([button(NSLocalizedString("Connect", comment: ""), #selector(join), primary: true)])
+          row([button(String(localized: "Connect"), #selector(join), primary: true)])
         } else {
           heading(
-            NSLocalizedString("Finish setup on the other Mac", comment: ""),
-            NSLocalizedString("Allow screen sharing on ", comment: "") + peer.info.name
-              + NSLocalizedString(". This window will update automatically.", comment: ""),
+            String(localized: "Finish setup on the other Mac"),
+            String(
+              localized:
+                "Allow screen sharing on \(peer.info.name). This window will update automatically."),
             model: peer.info.model)
         }
       } else {
         heading(
           hadLink
-            ? NSLocalizedString("Looking for your other Mac…", comment: "")
-            : NSLocalizedString("Connect your Macs", comment: ""),
+            ? String(localized: "Looking for your other Mac…")
+            : String(localized: "Connect your Macs"),
           hadLink
-            ? NSLocalizedString(
-              "Open Direct Screen Sharing on the other Mac and choose Secondary Mac.", comment: "")
-            : NSLocalizedString("Connect both Macs with a Thunderbolt cable.", comment: ""),
+            ? String(
+              localized: "Open Direct Screen Sharing on the other Mac and choose Secondary Mac.")
+            : String(localized: "Connect both Macs with a Thunderbolt cable."),
           model: "desktopcomputer", linked: false
         )
         let spinner = NSProgressIndicator()
@@ -378,20 +382,22 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         stack.addArrangedSubview(spinner)
       }
     } else {
+      let detail: String
+      if let peer = previous {
+        detail = String(localized: "Click Connect on \(peer.info.name) to view this screen.")
+      } else {
+        detail = String(
+          localized: "Open Direct Screen Sharing on the other Mac and choose Main Mac.")
+      }
       heading(
-        NSLocalizedString("Ready to share", comment: ""),
-        previous == nil
-          ? NSLocalizedString(
-            "Open Direct Screen Sharing on the other Mac and choose Main Mac.", comment: "")
-          : NSLocalizedString("Click Connect on ", comment: "") + previous!.info.name
-            + NSLocalizedString(" to view this screen.", comment: ""),
+        String(localized: "Ready to share"), detail,
         model: previous?.info.model ?? "laptopcomputer", linked: previous != nil)
 
       if viewOnly {
-        link(NSLocalizedString("Enable keyboard and mouse", comment: ""), #selector(enableControl))
+        link(String(localized: "Enable keyboard and mouse"), #selector(enableControl))
       }
     }
-    link(role.title + NSLocalizedString("  ·  Change Role…", comment: ""), #selector(choose))
+    link(String(localized: "\(role.title)  ·  Change Role…"), #selector(choose))
   }
   @objc func enableControl() {
     viewOnly = false
@@ -406,14 +412,13 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let attempted = permissionAttempt == step
     let headingText =
       isScreen
-      ? NSLocalizedString("Share this screen", comment: "")
-      : NSLocalizedString("Use your keyboard and mouse", comment: "")
+      ? String(localized: "Share this screen")
+      : String(localized: "Use your keyboard and mouse")
     let detail =
       isScreen
-      ? NSLocalizedString(
-        "Allow Screen Recording so your Main Mac can see this desktop.", comment: "")
-      : NSLocalizedString(
-        "Allow Accessibility so you can click, scroll and type from your Main Mac.", comment: "")
+      ? String(localized: "Allow Screen Recording so your Main Mac can see this desktop.")
+      : String(
+        localized: "Allow Accessibility so you can click, scroll and type from your Main Mac.")
     let symbol = isScreen ? "rectangle.on.rectangle" : "keyboard"
     reset()
     let image = NSImageView()
@@ -424,22 +429,23 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     _ = label(headingText, size: 22, bold: true)
     let help = label(
       attempted
-        ? NSLocalizedString(
-          "Turn on Direct Screen Sharing in System Settings. If macOS asks, choose Quit & Reopen. We’ll pick up here.",
-          comment: "")
+        ? String(
+          localized:
+            "Turn on Direct Screen Sharing in System Settings. If macOS asks, choose Quit & Reopen. We’ll pick up here."
+        )
         : detail)
     stack.setCustomSpacing(20, after: help)
     let title =
       attempted
-      ? NSLocalizedString("Open System Settings", comment: "")
+      ? String(localized: "Open System Settings")
       : (isScreen
-        ? NSLocalizedString("Allow Screen Recording", comment: "")
-        : NSLocalizedString("Allow Accessibility", comment: ""))
+        ? String(localized: "Allow Screen Recording")
+        : String(localized: "Allow Accessibility"))
     row([button(title, #selector(requestPermission), primary: true)])
     if !isScreen && pairing == nil {
-      link(NSLocalizedString("View only instead", comment: ""), #selector(onlyView))
+      link(String(localized: "View only instead"), #selector(onlyView))
     }
-    link(NSLocalizedString("Secondary Mac  ·  Change Role…", comment: ""), #selector(choose))
+    link(String(localized: "\(Role.secondary.title)  ·  Change Role…"), #selector(choose))
   }
   @objc func requestPermission() {
     let step = setupStep
@@ -485,11 +491,60 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     return reason != keyAELaunchedAsLogInItem && reason != keyAELaunchedAsServiceItem
   }
 
+  // Finder and Spotlight can also reopen a running app. Only the Dock
+  // should turn a forwarded click into a request to switch desktops.
+  @MainActor private var reopenedFromDock: Bool {
+    guard let event = NSAppleEventManager.shared().currentAppleEvent,
+      let pid = event.attributeDescriptor(forKeyword: keySenderPIDAttr)?.int32Value, pid > 0
+    else { return false }
+    return NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "com.apple.dock"
+  }
+
   func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool
   {
-    if appearance.bothHidden { showSettings() } else { showApp() }
+    if appearance.bothHidden {
+      showSettings()
+    } else if appearance.showInDock, !waiting, let host, reopenedFromDock,
+      host.returnToMainMac()
+    {
+      // Don't leave our own app focused on the shared desktop.
+      DispatchQueue.main.async { self.restoreLocalApp() }
+    } else {
+      showApp()
+    }
     return false
   }
+
+  @MainActor @objc private func appActivated(_ notification: Notification) {
+    rememberLocalApp(
+      notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)
+  }
+
+  @MainActor private func rememberLocalApp(_ app: NSRunningApplication?) {
+    guard let app, app.activationPolicy == .regular, app != .current else { return }
+    lastLocalApp = app
+  }
+
+  @MainActor private func restoreLocalApp() {
+    guard NSApp.isActive else { return }
+    if let target = lastLocalApp, !target.isTerminated, !target.isHidden {
+      NSApp.yieldActivation(to: target)
+      if target.activate(from: .current, options: []) { return }
+    }
+    // The previous app may have quit while the viewer was in front.
+    NSApp.hide(nil)
+  }
+
+  @MainActor func handleDockReturn(_ id: UInt16, from session: Session) {
+    guard active === session, let viewer, viewer.surface.session === session,
+      viewer.surface.canControl, viewer.surface.dockClick.take(matching: id) != nil,
+      !waiting, !sleeping, !hiddenViewer, !viewer.changingMode,
+      viewer.win.isKeyWindow, viewer.win.isOnActiveSpace, viewer.surface.buttons.isEmpty,
+      NSApp.modalWindow == nil
+    else { return }
+    restoreLocalApp()
+  }
+
   @objc func showApp() {
     NSApp.activate(ignoringOtherApps: true)
     relaunch = nil
@@ -528,7 +583,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     do { try discovery.poll(role, ready: !configuring && !recovery.paused) } catch {
       discovery.reset()
       if !idle {
-        end(NSLocalizedString("Thunderbolt disconnected.", comment: ""))
+        end(String(localized: "Thunderbolt disconnected."))
         return
       }
     }
@@ -538,11 +593,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
       // TCP keepalives detect a lost cable even when the desktop is still.
       // Discovery packets can be delayed while either app is in the background.
       if host?.stalled == true {
-        end(NSLocalizedString("The viewer stopped responding.", comment: ""))
+        end(String(localized: "The viewer stopped responding."))
         return
       }
       if waiting && Date().timeIntervalSince(started) > (pairing == nil ? 120 : 20) {
-        end(NSLocalizedString("The request timed out.", comment: ""))
+        end(String(localized: "The request timed out."))
       }
       return
     }
@@ -585,17 +640,27 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     generation += 1
     let token = generation
     let identity = discovery.identity
-    let rate = incoming == nil ? Viewer.targetScreen?.maximumFramesPerSecond ?? 60 : 120
+    let endpoint = discovery.endpoint
+    let v2 = peer.info.tileVersion == 2
+    let rate: Int
+    if incoming == nil {
+      let screen = reconnectWindow?.screen ?? Viewer.targetScreen
+      let hz = screen?.maximumFramesPerSecond ?? 60
+      rate = v2 ? CaptureRate.preferred(for: hz) : hz
+    } else {
+      rate = v2 ? 240 : 120
+    }
     let offer = peer.info.tiles == 1 ? rate : nil
     if incoming == nil {
-      heading(NSLocalizedString("Connecting…", comment: ""), peer.info.name, model: peer.info.model)
-      row([button(NSLocalizedString("Cancel", comment: ""), #selector(cancel))])
+      heading(String(localized: "Connecting…"), peer.info.name, model: peer.info.model)
+      row([button(String(localized: "Cancel"), #selector(cancel))])
     }
     DispatchQueue.global(qos: .userInitiated).async {
       do {
-        let wire = try incoming ?? Wire.connect(peer.ip, listen: false)
+        let wire = try incoming ?? Wire.connect(on: endpoint, to: peer.ip)
         let session = try Session(
-          wire, identity: identity, peer: peer.info.key, host: incoming != nil, offerRate: offer)
+          wire, identity: identity, peer: peer.info.key, host: incoming != nil, offerRate: offer,
+          offerResiduals: v2)
         DispatchQueue.main.async {
           guard self.generation == token else {
             wire.stop()
@@ -611,7 +676,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
       } catch {
         DispatchQueue.main.async {
           if self.generation == token {
-            self.end(NSLocalizedString("Couldn’t verify the other Mac. Try again.", comment: ""))
+            self.end(String(localized: "Couldn’t verify the other Mac. Try again."))
           }
         }
       }
@@ -631,25 +696,25 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     window.makeKeyAndOrderFront(nil)
     NSApp.activate(ignoringOtherApps: true)
     heading(
-      NSLocalizedString("Pair with this Mac?", comment: ""),
+      String(localized: "Pair with this Mac?"),
       String(
-        format: NSLocalizedString(
-          "%@ will be able to reconnect and access this Mac automatically whenever both apps are running over Thunderbolt.",
-          comment: "Remote Mac or error"), String(describing: peer.info.name))
+        localized:
+          "\(peer.info.name) will be able to reconnect and access this Mac automatically whenever both apps are running over Thunderbolt.",
+        comment: "Explain persistent access to the Mac requesting pairing.")
     )
     control.state = viewOnly ? .off : .on
     control.isEnabled = !viewOnly
     stack.addArrangedSubview(control)
     row([
-      button(NSLocalizedString("Decline", comment: ""), #selector(cancel)),
-      button(NSLocalizedString("Pair & Allow", comment: ""), #selector(allow)),
+      button(String(localized: "Decline"), #selector(cancel)),
+      button(String(localized: "Pair & Allow"), #selector(allow)),
     ])
   }
   @MainActor @objc func allow() {
     guard let session = active, let peer = request, waiting else { return }
     let enabled = control.state == .on
     guard CGPreflightScreenCaptureAccess(), !enabled || AXIsProcessTrusted() else {
-      end(NSLocalizedString("Set up permissions on this Mac, then reconnect.", comment: ""))
+      end(String(localized: "Set up permissions on this Mac, then reconnect."))
       home()
       return
     }
@@ -662,14 +727,14 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     recovery.connected()
     heading(
       control
-        ? NSLocalizedString("Sharing with control", comment: "")
-        : NSLocalizedString("Sharing for viewing", comment: ""),
-      NSLocalizedString("The other Mac is connected over Thunderbolt.", comment: ""),
+        ? String(localized: "Sharing with control")
+        : String(localized: "Sharing for viewing"),
+      String(localized: "The other Mac is connected over Thunderbolt."),
       model: peer.info.model)
-    row([button(NSLocalizedString("Pause Sharing", comment: ""), #selector(togglePause))])
+    row([button(String(localized: "Pause Sharing"), #selector(togglePause))])
     window.orderOut(nil)
     do { try session.send(Data([control ? 1 : 0])) } catch {
-      end(NSLocalizedString("The viewer disconnected.", comment: ""))
+      end(String(localized: "The viewer disconnected."))
       return
     }
     appearance.connected(to: peer.info, pairing: pairing)
@@ -681,14 +746,12 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
   func waitForApproval(_ peer: Peer, _ session: Session) {
     heading(
       pairing == nil
-        ? NSLocalizedString("Waiting for approval", comment: "")
-        : NSLocalizedString("Reconnecting…", comment: ""),
+        ? String(localized: "Waiting for approval")
+        : String(localized: "Reconnecting…"),
       pairing == nil
-        ? String(
-          format: NSLocalizedString("Click Pair & Allow on %@.", comment: "Remote Mac or error"),
-          String(describing: peer.info.name)) : peer.info.name,
+        ? String(localized: "Click Pair & Allow on \(peer.info.name).") : peer.info.name,
       model: peer.info.model)
-    row([button(NSLocalizedString("Cancel", comment: ""), #selector(cancel))])
+    row([button(String(localized: "Cancel"), #selector(cancel))])
     DispatchQueue.global(qos: .userInitiated).async {
       do {
         let answer = try session.receive(limit: 1)
@@ -698,9 +761,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
           guard self.savePair(peer, control: answer == Data([1])) else { return }
           self.appearance.connected(to: peer.info, pairing: self.pairing)
           self.heading(
-            NSLocalizedString("Opening display…", comment: ""), peer.info.name,
+            String(localized: "Opening display…"), peer.info.name,
             model: peer.info.model)
-          self.row([self.button(NSLocalizedString("Cancel", comment: ""), #selector(self.cancel))])
+          self.row([self.button(String(localized: "Cancel"), #selector(self.cancel))])
           do {
             self.viewer = try Viewer(
               session, control: answer == Data([1]), reusing: self.reconnectWindow)
@@ -713,9 +776,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
       } catch {
         report(
           session,
-          NSLocalizedString(
-            "The other Mac ended the request. Check sharing permissions and try again.", comment: ""
-          ))
+          String(
+            localized: "The other Mac ended the request. Check sharing permissions and try again."))
       }
     }
   }
@@ -756,9 +818,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     if let message {
       alertText = message
       heading(
-        NSLocalizedString("Disconnected", comment: ""), message, model: "desktopcomputer",
+        String(localized: "Disconnected"), message, model: "desktopcomputer",
         linked: false)
-      row([button(NSLocalizedString("Done", comment: ""), #selector(home), primary: true)])
+      row([button(String(localized: "Done"), #selector(home), primary: true)])
     }
     window.makeKeyAndOrderFront(nil)
   }

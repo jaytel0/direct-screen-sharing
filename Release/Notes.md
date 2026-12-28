@@ -1,8 +1,8 @@
-Your Dock now shows the Mac at the other end of the cable. Pair a MacBook with a Mac mini and the MacBook shows the mini, while the mini shows the laptop.
+Direct Screen Sharing 0.7.0 lets you switch Macs from either Dock.
 
-Direct Screen Sharing recognizes MacBook, Mac mini, and iMac automatically. It remembers the icon across restarts and while disconnected. Other models use the original icon.
+Click the other Mac’s icon to open its desktop. Click your Main Mac’s icon in the shared Dock to return to the app you were using. Your session stays connected.
 
-Already picked an icon? Your choice stays in place. Open **Settings…** with **⌘,** and turn on **Match paired Mac** to switch to automatic matching. Update both Macs for the best results.
+**Update both Macs** in either order. Switching back requires keyboard and mouse control. Your pairing, Dock icons, and full-screen preference carry over.
 
 **Already paired?** Your Macs update automatically when the session is idle. You can also choose **Check for Updates…** from the menu bar.
 

@@ -24,28 +24,6 @@ func randomData(_ count: Int) -> Data {
   return data
 }
 
-func bridgeAddress() throws -> String {
-  var start: UnsafeMutablePointer<ifaddrs>?
-  guard getifaddrs(&start) == 0 else { throw Fault.bridge }
-  defer { freeifaddrs(start) }
-  var cur = start
-  while let p = cur {
-    let entry = p.pointee
-    cur = entry.ifa_next
-    if String(cString: entry.ifa_name) == "bridge0", let a = entry.ifa_addr,
-      a.pointee.sa_family == AF_INET
-    {
-      var buf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
-      if getnameinfo(
-        a, socklen_t(a.pointee.sa_len), &buf, socklen_t(buf.count), nil, 0, NI_NUMERICHOST) == 0
-      {
-        return String(cString: buf)
-      }
-    }
-  }
-  throw Fault.bridge
-}
-
 func address(_ ip: String, _ port: UInt16) throws -> sockaddr_in {
   var a = sockaddr_in()
   a.sin_len = 16
@@ -60,8 +38,10 @@ final class Wire {
   init(fd: Int32) { self.fd = fd }
   deinit { close(fd) }
   func stop() { shutdown(fd, SHUT_RDWR) }
-  static func connect(_ ip: String, listen: Bool) throws -> Wire {
-    let localIP = try bridgeAddress()
+  static func connect(on endpoint: BridgeEndpoint?, to peerIP: String? = nil) throws -> Wire {
+    // A change between discovery and setup invalidates the old beacon.
+    guard let endpoint, BridgeEndpoint.current() == endpoint else { throw Fault.bridge }
+    let localIP = endpoint.ip
     let sock = socket(AF_INET, SOCK_STREAM, 0)
     guard sock >= 0 else { throw Fault.bridge }
     var owns = true
@@ -72,19 +52,20 @@ final class Wire {
       throw Fault.bridge
     }
     setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &yes, 4)
-    var local = try address(localIP, listen ? 49379 : 0)
+    var local = try address(localIP, peerIP == nil ? 49379 : 0)
     let b = withUnsafePointer(to: &local) { p in
       p.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(sock, $0, 16) }
     }
     guard b == 0 else { throw Fault.busy }
-    if listen {
+    guard let peerIP else {
       guard Darwin.listen(sock, 2) == 0, fcntl(sock, F_SETFL, O_NONBLOCK) == 0 else {
         throw Fault.busy
       }
       owns = false
       return Wire(fd: sock)
     }
-    var peer = try address(ip, 49379)
+    var peer = try address(peerIP, 49379)
+    guard endpoint.accepts(peer.sin_addr) else { throw Fault.bridge }
     var seconds: UInt32 = 8
     setsockopt(sock, IPPROTO_TCP, TCP_CONNECTIONTIMEOUT, &seconds, 4)
     let result = withUnsafePointer(to: &peer) { p in
@@ -168,9 +149,10 @@ final class Session {
   // A nil rate selects the 0.2 wire format. Only switch after *both* ends
   // authenticate support, even if an outdated discovery packet is received.
   private(set) var tileRate: Int?
+  private(set) var residuals = false
   init(
     _ wire: Wire, identity: Curve25519.KeyAgreement.PrivateKey, peer: Data, host: Bool,
-    offerRate: Int? = nil
+    offerRate: Int? = nil, offerResiduals: Bool = false
   ) throws {
     self.wire = wire
     let other = try Curve25519.KeyAgreement.PublicKey(rawRepresentation: peer)
@@ -190,15 +172,20 @@ final class Session {
     tx = derive(host ? "display" : "input")
     rx = derive(host ? "input" : "display")
     let legacy = Data("ready".utf8)
-    let magic = Data("TIL1".utf8)
-    let offer = offerRate.map { UInt8(min(120, max(60, $0))) }
-    try send(offer.map { magic + Data([$0]) } ?? legacy)
+    let v1 = Data("TIL1".utf8)
+    let v2 = Data("TIL2".utf8)
+    let offer = offerRate.map { UInt8(min(offerResiduals ? 240 : 120, max(60, $0))) }
+    try send(offer.map { (offerResiduals ? v2 : v1) + Data([$0]) } ?? legacy)
     let answer = try receive(limit: 5)
     if answer != legacy {
-      guard answer.count == 5, answer.starts(with: magic), let rate = answer.last,
-        (60...120).contains(rate)
+      let supportsV2 = answer.starts(with: v2)
+      guard answer.count == 5, supportsV2 || answer.starts(with: v1), let rate = answer.last,
+        (60...(supportsV2 ? 240 : 120)).contains(rate)
       else { throw Fault.invalid }
-      if let offer { tileRate = Int(min(offer, rate)) }
+      if let offer {
+        residuals = offerResiduals && supportsV2
+        tileRate = Int(min(offer, rate))
+      }
     }
     wire.readTimeout(0)
   }
@@ -233,7 +220,8 @@ final class Session {
   static let chunkBytes = 512 * 1024
   static let decoded = Data([0])
   func sendFrame(_ packet: UnsafeRawBufferPointer) throws {
-    guard packet.count >= 4, packet.count <= DSSPacketLimit, let base = packet.baseAddress
+    guard packet.count >= DSSHeaderBytes, packet.count <= DSSPacketLimit,
+      let base = packet.baseAddress
     else { throw Fault.invalid }
     var offset = 0
     while true {
@@ -246,8 +234,20 @@ final class Session {
       offset += count
     }
   }
-  func receiveFrame() throws -> Data {
+  // The shortest tile frame has a four-byte header. A three-byte record
+  // between frames can return a click ID without consuming a frame or ACK.
+  private static let dockReturn: UInt8 = 0x52
+  func sendDockReturn(_ id: UInt16) throws {
+    guard tileRate != nil else { throw Fault.invalid }
+    try send(Data([Self.dockReturn, UInt8(id >> 8), UInt8(truncatingIfNeeded: id)]))
+  }
+
+  func receiveFrame(onDockReturn: (UInt16) -> Void) throws -> Data {
     var packet = try receive(limit: Self.chunkBytes)
+    while packet.count == 3 && packet.first == Self.dockReturn {
+      onDockReturn(UInt16(packet[1]) << 8 | UInt16(packet[2]))
+      packet = try receive(limit: Self.chunkBytes)
+    }
     if packet.count == Self.chunkBytes {
       packet.reserveCapacity(Int(DSSPacketLimit))
       while true {
@@ -256,7 +256,7 @@ final class Session {
         if part.count < Self.chunkBytes { break }
       }
     }
-    guard packet.count >= 4 else { throw Fault.invalid }
+    guard packet.count >= DSSHeaderBytes else { throw Fault.invalid }
     return packet
   }
 }

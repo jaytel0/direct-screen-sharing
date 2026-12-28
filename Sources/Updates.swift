@@ -38,12 +38,12 @@ import Sparkle
 
   func addItems(to menu: NSMenu) {
     menu.addItem(
-      withTitle: NSLocalizedString("Check for Updates…", comment: ""), action: #selector(check),
+      withTitle: String(localized: "Check for Updates…"), action: #selector(check),
       keyEquivalent: ""
     )
     .target = self
     menu.addItem(
-      withTitle: NSLocalizedString("Automatically Update", comment: ""), action: #selector(toggle),
+      withTitle: String(localized: "Automatically Update"), action: #selector(toggle),
       keyEquivalent: ""
     )
     .target = self
@@ -60,8 +60,8 @@ import Sparkle
     }
     item.title =
       pending == nil
-      ? NSLocalizedString("Check for Updates…", comment: "")
-      : NSLocalizedString("Restart to Update", comment: "")
+      ? String(localized: "Check for Updates…")
+      : String(localized: "Restart to Update")
     return pending != nil || updater.canCheckForUpdates
   }
 

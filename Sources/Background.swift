@@ -50,7 +50,7 @@ extension Controller: NSMenuDelegate {
     statusItem?.button?.image = NSImage(
       systemSymbolName: host == nil ? "rectangle.on.rectangle" : "rectangle.on.rectangle.fill",
       accessibilityDescription: host == nil
-        ? "Direct Screen Sharing" : NSLocalizedString("Sharing screen", comment: ""))
+        ? "Direct Screen Sharing" : String(localized: "Sharing screen"))
   }
 
   private func installMenu() {
@@ -77,26 +77,26 @@ extension Controller: NSMenuDelegate {
     }
     add(
       viewer == nil
-        ? NSLocalizedString("Open Direct Screen Sharing", comment: "")
-        : NSLocalizedString("Show Remote Desktop", comment: ""), #selector(showApp))
+        ? String(localized: "Open Direct Screen Sharing")
+        : String(localized: "Show Remote Desktop"), #selector(showApp))
     if pairing != nil {
       add(
         recovery.paused
-          ? NSLocalizedString("Resume", comment: "") : NSLocalizedString("Pause", comment: ""),
+          ? String(localized: "Resume") : String(localized: "Pause"),
         #selector(togglePause))
-      add(NSLocalizedString("Forget Mac…", comment: ""), #selector(forget))
+      add(String(localized: "Forget Mac…"), #selector(forget))
     }
     menu.addItem(.separator())
-    add(NSLocalizedString("Settings…", comment: ""), #selector(showSettings))
+    add(String(localized: "Settings…"), #selector(showSettings))
     let status = SMAppService.mainApp.status
     if status == .requiresApproval {
-      add(NSLocalizedString("Approve Login Item…", comment: ""), #selector(loginSettings))
+      add(String(localized: "Approve Login Item…"), #selector(loginSettings))
     } else {
-      add(NSLocalizedString("Open at Login", comment: ""), #selector(toggleLogin))
+      add(String(localized: "Open at Login"), #selector(toggleLogin))
       menu.items.last?.state = status == .enabled ? .on : .off
     }
     if idle && !blocked {
-      add(NSLocalizedString("Change Mac Role…", comment: ""), #selector(choose))
+      add(String(localized: "Change Mac Role…"), #selector(choose))
     }
     if let updates {
       menu.addItem(.separator())
@@ -104,7 +104,7 @@ extension Controller: NSMenuDelegate {
     }
     if !inDock {
       menu.addItem(.separator())
-      add(NSLocalizedString("Quit Direct Screen Sharing", comment: ""), #selector(quit))
+      add(String(localized: "Quit Direct Screen Sharing"), #selector(quit))
     }
   }
   @objc func quit() { NSApp.terminate(nil) }
@@ -162,12 +162,13 @@ extension Controller: NSMenuDelegate {
     blocked = true
     discovery.reset()
     heading(
-      NSLocalizedString("Unlock your pairing", comment: ""),
-      NSLocalizedString(
-        "Direct Screen Sharing couldn’t access its key in the login Keychain. Unlock it, then try again.",
-        comment: "")
+      String(localized: "Unlock your pairing"),
+      String(
+        localized:
+          "Direct Screen Sharing couldn’t access its key in the login Keychain. Unlock it, then try again."
+      )
     )
-    row([button(NSLocalizedString("Try Again", comment: ""), #selector(retryKey), primary: true)])
+    row([button(String(localized: "Try Again"), #selector(retryKey), primary: true)])
     window.makeKeyAndOrderFront(nil)
   }
   @MainActor @objc func retryKey() {
@@ -199,12 +200,12 @@ extension Controller: NSMenuDelegate {
     guard pairing != nil else { return }
     NSApp.activate(ignoringOtherApps: true)
     let a = NSAlert()
-    a.messageText = NSLocalizedString("Forget this Mac?", comment: "")
+    a.messageText = String(localized: "Forget this Mac?")
     a.informativeText =
-      NSLocalizedString(
-        "Sharing will stop. Forget the pairing on both Macs before setting up again.", comment: "")
-    a.addButton(withTitle: NSLocalizedString("Cancel", comment: ""))
-    a.addButton(withTitle: NSLocalizedString("Forget Mac", comment: ""))
+      String(
+        localized: "Sharing will stop. Forget the pairing on both Macs before setting up again.")
+    a.addButton(withTitle: String(localized: "Cancel"))
+    a.addButton(withTitle: String(localized: "Forget Mac"))
     guard a.runModal() == .alertSecondButtonReturn else { return }
     setPaused(true)
     if !idle { end(nil) }
