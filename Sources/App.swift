@@ -594,6 +594,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     generation += 1
     let token = generation
     let identity = discovery.identity
+    let endpoint = discovery.endpoint
     let v2 = peer.info.tileVersion == 2
     let rate: Int
     if incoming == nil {
@@ -610,7 +611,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     DispatchQueue.global(qos: .userInitiated).async {
       do {
-        let wire = try incoming ?? Wire.connect(peer.ip, listen: false)
+        let wire = try incoming ?? Wire.connect(on: endpoint, to: peer.ip)
         let session = try Session(
           wire, identity: identity, peer: peer.info.key, host: incoming != nil, offerRate: offer,
           offerResiduals: v2)
