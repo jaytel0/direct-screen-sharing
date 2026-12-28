@@ -254,6 +254,7 @@ final class Viewer: NSObject, NSWindowDelegate {
     surface.resuming = window != nil
     surface.session = session
     surface.canControl = control
+    win.backgroundColor = .black
     win.title = control ? "Direct Screen Sharing" : "Direct Screen Sharing — View Only"
     win.collectionBehavior = .fullScreenPrimary
     win.contentView = surface
@@ -261,7 +262,17 @@ final class Viewer: NSObject, NSWindowDelegate {
     win.isReleasedWhenClosed = false
     win.delegate = self
     win.acceptsMouseMovedEvents = true
-    if window == nil { win.center() }
+    // AppKit can center on the built-in screen after a display change.
+    // Place a fresh window in the target's global coordinates before it
+    // enters full screen. Keep the user's Space on a session reconnect.
+    if window == nil, let screen = Self.targetScreen {
+      let area = screen.visibleFrame
+      let frame = win.frame
+      win.setFrameOrigin(
+        NSPoint(
+          x: (area.midX - frame.width / 2).rounded(),
+          y: (area.midY - frame.height / 2).rounded()))
+    }
     monitor = NSEvent.addLocalMonitorForEvents(matching: .any) { [weak self] e in
       guard let self else { return e }
       return self.surface.input(e)

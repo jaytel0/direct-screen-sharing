@@ -2,19 +2,53 @@ import CoreGraphics
 import Foundation
 import IOSurface
 
+func inputDeliveryTests() {
+  // Stand in for the main queue and hold the first event while the reader
+  // continues. The third must wait until one of the first two finishes.
+  final class Events { var received: [Int] = [] }
+  let events = Events()
+  let queue = DispatchQueue(label: "test.post")
+  let delivery = InputDelivery(queue: queue, limit: 2)
+  let resume = DispatchSemaphore(value: 0)
+  let readReply = DispatchSemaphore(value: 0)
+  let thirdQueued = DispatchSemaphore(value: 0)
+  let done = DispatchSemaphore(value: 0)
+  DispatchQueue.global().async {
+    for i in 0..<64 {
+      delivery.enqueue {
+        if i == 0 { resume.wait() }
+        events.received.append(i)
+      }
+      if i == 1 { readReply.signal() }
+      if i == 2 { thirdQueued.signal() }
+      // Clipboard writes are synchronous on this same queue. A paste
+      // after the write must never run before it.
+      if i == 30 { queue.sync { events.received.append(-1) } }
+    }
+    queue.async { done.signal() }
+  }
+  precondition(readReply.wait(timeout: .now() + 3) == .success)
+  precondition(thirdQueued.wait(timeout: .now() + 0.02) == .timedOut)
+  resume.signal()
+  precondition(done.wait(timeout: .now() + 3) == .success)
+  precondition(events.received == Array(0...30) + [-1] + Array(31..<64))
+  print("PASS bounded input delivery, reply progress, event and clipboard ordering")
+}
+
 func displayBufferTests() throws {
   let buffers = try (0..<4).map { _ in try DisplayBuffer(device: nil) }
   guard case .surface(let surface) = buffers[1].storage else { preconditionFailure() }
   precondition(IOSurfaceCopyValue(surface, kIOSurfaceColorSpace) != nil)
   // Simulate a compositor lease after the local frame has been released.
   IOSurfaceIncrementUseCount(surface)
-  let index = try DisplayBuffer.next(in: buffers, excluding: 0)
+  var available = DisplaySlots(buffers)
+  let index = try available.next(excluding: 0)
   precondition(index == 2)
   IOSurfaceDecrementUseCount(surface)
   try buffers[index].write { buffers[index].pixels[0] = 123 }
   try withExtendedLifetime(DisplayFrame(buffers[index])) {
-    let next = try DisplayBuffer.next(in: buffers, excluding: 1)
-    precondition(next == 3)
+    let next = try available.next(excluding: 1)
+    precondition(next == 0)
     try buffers[next].write(referencing: buffers[index]) {
       buffers[next].pixels[0] = buffers[index].pixels[0]
       precondition(buffers[next].pixels[0] == 123)
@@ -23,11 +57,31 @@ func displayBufferTests() throws {
       precondition(!buffers[next].acquire() && !buffers[index].acquire())
     }
   }
+  // Slot 0 was written most recently. With 0 as the reference, prefer
+  // the next freshest, 2, then skip it when WindowServer is using it.
+  let recent = try available.next(excluding: 0)
+  precondition(recent == 2)
+  withExtendedLifetime(DisplayFrame(buffers[recent])) {}
+  guard case .surface(let leased) = buffers[recent].storage else { preconditionFailure() }
+  IOSurfaceIncrementUseCount(leased)
+  let fallback = try available.next(excluding: 0)
+  precondition(fallback == 1)
+  withExtendedLifetime(DisplayFrame(buffers[fallback])) {}
+  IOSurfaceDecrementUseCount(leased)
+  // A quiet viewer should alternate two buffers instead of needlessly
+  // copying the entire first image into every spare 5K surface.
+  var reference = fallback
+  for _ in 0..<20 {
+    let slot = try available.next(excluding: reference)
+    precondition(slot != reference && (slot == recent || slot == fallback))
+    withExtendedLifetime(DisplayFrame(buffers[slot])) {}
+    reference = slot
+  }
   for i in buffers.indices {
     precondition(buffers[i].acquire())
     withExtendedLifetime(DisplayFrame(buffers[i])) {}
   }
-  print("PASS direct display buffer ownership, compositor leases and reference protection")
+  print("PASS newest reusable display buffer, compositor leases and reference protection")
 }
 
 // A detailed window can move without being identical after translation.

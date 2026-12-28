@@ -24,6 +24,7 @@ final class VideoReceiver {
       session.tileRate != nil ? try TileDecoder(buffers: slots, residuals: session.residuals) : nil
     let legacy = tiles == nil ? Decoder() : nil
     var first = true
+    var available = DisplaySlots(buffers)
     var previous: Int?
     let decodeRate = FrameRate("Decode")
     while true {
@@ -34,7 +35,7 @@ final class VideoReceiver {
           : session.receiveFrame(
             onDockReturn: onDockReturn, onClipboardReady: onClipboardReady, onCursor: onCursor)
         let start = FrameRate.time
-        let slot = try DisplayBuffer.next(in: buffers, excluding: previous)
+        let slot = try available.next(excluding: previous)
         let buffer = buffers[slot]
         try buffer.write(referencing: previous.map { buffers[$0] }) {
           if let tiles {

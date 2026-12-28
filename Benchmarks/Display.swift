@@ -7,6 +7,7 @@ import ScreenCaptureKit
 // Measure decoded-frame handoff to the compositor independently of the
 // encoder and cable. Only the generated window is included in the stream.
 private let colors: [UInt32] = [0xffdb_4833, 0xff13_bc6e, 0xff10_4deb, 0xffe4_b738]
+private let markerRows = [height / 16, height / 2, height * 15 / 16]
 private let viewport = MTLViewport(
   originX: 0, originY: 0, width: Double(width), height: Double(height), znear: 0, zfar: 1)
 
@@ -17,12 +18,14 @@ private func paint(_ p: UnsafeMutableRawPointer, number: Int) {
       memset_pattern4(p + i * frameBytes / 4, &value, frameBytes / 4)
     }
   }
-  let line = p + strideBytes * (height / 2 - 32)
-  for bit in 0..<16 {
-    var value: UInt32 = number & (1 << bit) == 0 ? 0xff18_1818 : 0xffda_dada
-    memset_pattern4(line + bit * strideBytes / 16, &value, strideBytes / 16)
+  for row in markerRows {
+    let line = p + strideBytes * (row - 32)
+    for bit in 0..<16 {
+      var value: UInt32 = number & (1 << bit) == 0 ? 0xff18_1818 : 0xffda_dada
+      memset_pattern4(line + bit * strideBytes / 16, &value, strideBytes / 16)
+    }
+    for y in 1..<64 { memcpy(line + y * strideBytes, line, strideBytes) }
   }
-  for y in 1..<64 { memcpy(line + y * strideBytes, line, strideBytes) }
 }
 
 // The only writer is this background task. The normal presenter and
@@ -32,9 +35,10 @@ private func play(_ presenter: Presenter, rate: Int) throws -> [Double] {
   for b in buffers { try b.write { paint(b.pixels.baseAddress!, number: 0) } }
   let start = CACurrentMediaTime()
   var sent = [start]
+  var available = DisplaySlots(buffers)
   var previous: Int?
   for number in 1...(rate * 5) {
-    let slot = try DisplayBuffer.next(in: buffers, excluding: previous)
+    let slot = try available.next(excluding: previous)
     let b = buffers[slot]
     try b.write { paint(b.pixels.baseAddress!, number: number) }
     previous = slot
@@ -47,7 +51,7 @@ private func play(_ presenter: Presenter, rate: Int) throws -> [Double] {
   // Lose visibility just before the final change, then restore without
   // sending any more frames. The last image must still be presented.
   presenter.resize(nil)
-  let slot = try DisplayBuffer.next(in: buffers, excluding: previous)
+  let slot = try available.next(excluding: previous)
   let b = buffers[slot]
   try b.write { paint(b.pixels.baseAddress!, number: sent.count) }
   sent.append(CACurrentMediaTime())
@@ -133,6 +137,8 @@ private final class DisplayTest: NSObject, NSApplicationDelegate, SCStreamDelega
       backing: .buffered, defer: false)
     panel = window
     window.isOpaque = true
+    // Before the first Metal drawable, a light panel looks like frame 65535.
+    window.backgroundColor = .black
     window.hasShadow = false
     window.hidesOnDeactivate = false
     window.ignoresMouseEvents = true
@@ -238,11 +244,20 @@ private final class DisplayTest: NSObject, NSApplicationDelegate, SCStreamDelega
         }
       return
     }
-    var number = 0
-    for bit in 0..<16 {
-      if p.load(fromByteOffset: pitch * 90 + 4 * (bit * 20 + 10), as: UInt8.self) > 100 {
-        number |= 1 << bit
+    // Reusing a slot that is still being read could mix two updates within
+    // a single frame even when the center marker stays in order.
+    func marker(at row: Int) -> Int {
+      var value = 0
+      for bit in 0..<16 {
+        if p.load(fromByteOffset: pitch * (row / 16) + 4 * (bit * 20 + 10), as: UInt8.self) > 100 {
+          value |= 1 << bit
+        }
       }
+      return value
+    }
+    let number = marker(at: markerRows[1])
+    guard number == marker(at: markerRows[0]), number == marker(at: markerRows[2]) else {
+      finish("Different frame numbers in the same display update.")
     }
     guard number > 0 else { return }
     if number < last { finish("Out-of-order display update.") }

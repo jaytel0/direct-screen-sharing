@@ -146,6 +146,27 @@ struct DockClick {
   }
 }
 
+// Video acknowledgements and input share a socket. Let the reader process
+// replies while the main queue is busy posting a short burst of events.
+// The single reader waits for capacity instead of dropping a key or gesture.
+final class InputDelivery {
+  private let queue: DispatchQueue
+  private let capacity: DispatchSemaphore
+
+  init(queue: DispatchQueue = .main, limit: Int = 8) {
+    self.queue = queue
+    capacity = DispatchSemaphore(value: limit)
+  }
+
+  func enqueue(_ apply: @escaping () -> Void) {
+    capacity.wait()
+    queue.async { [capacity] in
+      defer { capacity.signal() }
+      apply()
+    }
+  }
+}
+
 final class Control {
   var keys = Set<UInt16>(), buttons = [UInt32: Input]()
   private var pinch: Input?

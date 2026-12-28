@@ -312,10 +312,12 @@ static Motion translation(DSSImage now, DSSImage old, const uint64_t *dirty,
   next:;
   }
 
-  // If every probe changed substantially and neither search found
-  // consistent motion, skip the expensive sweep through unrelated images.
-  if (area < 24 || (!votes.score && votes.count == SampleLimit &&
-                    examined == SampleLimit && probes == 8))
+  // A scene cut or a video can change almost every sample. Small static
+  // borders used to force the full landmark sweep even when all eight
+  // probes failed. Keep searching for any motion hint or sparse pattern.
+  const bool noMatch = votes.count == SampleLimit && !votes.score &&
+                       !votes.best.dx && !votes.best.dy;
+  if (area < 24 || (noMatch && examined <= SampleLimit * 5 / 4 && probes == 8))
     return votes.best;
   memset(table, 0, Entries * sizeof(*table));
   for (int y = 81; y <= Height - LandmarkHeight; y += 157) {
@@ -357,7 +359,11 @@ static Motion translation(DSSImage now, DSSImage old, const uint64_t *dirty,
           return votes.best;
       }
     }
-    if (votes.score * 20 > votes.count * 13)
+    // After probing two lines out of eight across the whole desktop, stop
+    // searching dense animations if even these wide landmarks found no
+    // motion. Copies are still verified exactly by the encoder below.
+    if (votes.score * 20 > votes.count * 13 ||
+        (pass == 1 && noMatch && !votes.score))
       break;
   }
   return votes.best;
@@ -565,7 +571,9 @@ static void compareRow(void *context, size_t row) {
   for (int j = 0; j < H && changed != dirty; ++j) {
     const uint8_t *a = at(now, 0, (int)row * H + j);
     const uint8_t *b = at(old, 0, (int)row * H + j);
-    if (dirty == columnMask && !memcmp(a, b, Pitch))
+    // Once a tile differs, skip it on all remaining scanlines. Rechecking
+    // the whole width first would also reread the prefix on each mismatch.
+    if (!changed && dirty == columnMask && !memcmp(a, b, Pitch))
       continue;
     for (uint64_t rest = dirty & ~changed; rest; rest &= rest - 1) {
       int col = __builtin_ctzll(rest);
@@ -725,6 +733,17 @@ static void decodeRow(void *context, size_t row) {
     if (d->rows[row].changes & bit) {
       memcpy(&r, p, sizeof(Record));
       p += sizeof(Record);
+    } else {
+      // A 5K width sweep favored scanline copies from 12 KiB per line
+      // and fixed-size tile copies for shorter spans. Mask off a new
+      // slot's unused high bits and stop at any record, even a partial one.
+      uint64_t staleOnly = d->stale[row] & ~d->rows[row].changes & columnMask;
+      int run = __builtin_ctzll(~(staleOnly >> col));
+      if (run >= 24) {
+        copyRect(d->out + start, Pitch, d->previous + start, Pitch, run * W, H);
+        col += run - 1;
+        continue;
+      }
     }
     if ((d->stale[row] & bit) && (r.w < W || r.h < H))
       copyRect(d->out + start, Pitch, d->previous + start, Pitch, W, H);

@@ -251,6 +251,8 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
   }
   func inputs() {
     var clipboard = ClipboardInbox()
+    let delivery = InputDelivery()
+    let decoder = JSONDecoder()
     do {
       while true {
         let packet = try session.receive(limit: clipboard.packetLimit)
@@ -280,11 +282,11 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
           continue
         }
         guard packet.count <= ClipboardInbox.inputLimit else { throw Fault.invalid }
-        let m = try JSONDecoder().decode(Input.self, from: packet)
+        let m = try decoder.decode(Input.self, from: packet)
         guard m.valid else { throw Fault.invalid }
         if session.tileRate != nil, clipboard.enable(for: m) { acceptClipboard() }
         if session.tileRate != nil, let version = m.cursor, version >= 1 { startCursor() }
-        DispatchQueue.main.sync {
+        delivery.enqueue {
           guard Controller.shared.active === self.session, self.stream != nil, AXIsProcessTrusted(),
             CGDisplayIsActive(self.display) != 0
           else { return }

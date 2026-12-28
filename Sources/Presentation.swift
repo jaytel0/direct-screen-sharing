@@ -62,16 +62,31 @@ final class DisplayBuffer {
     defer { old.unlock(options: .readOnly, seed: nil) }
     try body()
   }
+}
 
-  // Only the reader acquires. Skip busy slots so one late compositor release
-  // doesn't hold up a newer frame. Never overwrite the delta reference.
-  static func next(in buffers: [DisplayBuffer], excluding previous: Int?) throws -> Int {
-    let start = (previous ?? -1) + 1
+// Only the decode queue acquires buffers. A recently used slot is missing a
+// subset of the changes accumulated in an older one. Try it first, but never
+// wait for a particular slot or write over the current delta reference.
+struct DisplaySlots {
+  private let buffers: [DisplayBuffer]
+  private var order: [Int]
+
+  init(_ buffers: [DisplayBuffer]) {
+    self.buffers = buffers
+    order = Array(buffers.indices)
+  }
+
+  mutating func next(excluding previous: Int?) throws -> Int {
     let deadline = FrameRate.time + 2
     repeat {
-      for offset in buffers.indices {
-        let slot = (start + offset) % buffers.count
-        if slot != previous, buffers[slot].acquire() { return slot }
+      for i in order.indices {
+        let slot = order[i]
+        guard slot != previous, buffers[slot].acquire() else { continue }
+        if i != 0 {
+          order.remove(at: i)
+          order.insert(slot, at: 0)
+        }
+        return slot
       }
       // WindowServer releases shared surfaces without a process-local signal.
       // Yield only when the entire bounded pool is busy.

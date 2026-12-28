@@ -206,6 +206,7 @@ func pixels() throws {
     try pair(true)
     print("PASS discovery validation, roles, mutual authentication, corruption, disconnect")
     try inputs()
+    inputDeliveryTests()
     try dockClickTests()
     print("PASS pointer, key, drag, scroll axes, phases, momentum, invalid ranges")
     try clipboardTests()
