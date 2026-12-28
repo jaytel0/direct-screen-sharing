@@ -1,7 +1,7 @@
 import Darwin
 import Foundation
 
-// A synthetic 5K screen with a large moving window. Run both codecs on
+// A synthetic 5K screen with a large moving window. Run every codec on
 // identical pixels. Exclude drawing, encryption, networking and display.
 private final class Desktop {
   private let background = UnsafeMutableRawPointer.allocate(byteCount: frameBytes, alignment: 64)
@@ -32,12 +32,19 @@ private final class Desktop {
     }
   }
 
-  func draw(_ frame: Int, into p: UnsafeMutableRawPointer) {
+  func draw(_ frame: Int, into p: UnsafeMutableRawPointer, editing: Bool) {
     let x = 1080 + Int(610 * sin(Double(frame) * 0.42))
     let y = 500 + Int(386 * cos(Double(frame) * 0.57))
     memcpy(p, background, frameBytes)
     for j in 0..<1760 {
-      memcpy(p + (y + j) * strideBytes + x * 4, window + j * 2880 * 4, 2880 * 4)
+      let row = p + (y + j) * strideBytes + x * 4
+      memcpy(row, window + j * 2880 * 4, 2880 * 4)
+      if editing {
+        // Touch all three color channels on one pixel in every 16.
+        let pixels = row.assumingMemoryBound(to: UInt32.self)
+        let change = UInt32((frame + j) % 73) * 0x0001_0203
+        for i in stride(from: 0, to: 2880, by: 16) { pixels[i] ^= change }
+      }
     }
   }
 
@@ -48,7 +55,9 @@ private final class Desktop {
 }
 
 @main struct Drag {
-  private static func measure(_ scene: Desktop, tiles: Bool) throws {
+  private enum Format: String { case strips, tiles, residuals }
+
+  private static func measure(_ scene: Desktop, format: Format, editing: Bool = false) throws {
     var image = UnsafeMutableRawPointer.allocate(byteCount: frameBytes, alignment: 64)
     var old = UnsafeMutableRawPointer.allocate(byteCount: frameBytes, alignment: 64)
     let frames = (0..<4).map { _ in
@@ -57,17 +66,19 @@ private final class Desktop {
     defer {
       image.deallocate()
       old.deallocate()
-      frames.forEach { $0.deallocate() }
+      for frame in frames { frame.deallocate() }
     }
-    let encoder = tiles ? try TileEncoder() : nil
-    let decoder = tiles ? try TileDecoder(buffers: frames) : nil
+    let tiles = format != .strips
+    let encoder = tiles ? try TileEncoder(residuals: format == .residuals) : nil
+    let decoder =
+      tiles ? try TileDecoder(buffers: frames, residuals: format == .residuals) : nil
     let strips = tiles ? nil : Encoder()
     let legacy = tiles ? nil : Decoder()
     var times = [Double]()
     var payload = 0
     for i in 0..<105 {
       try autoreleasepool {
-        scene.draw(i, into: image)
+        scene.draw(i, into: image, editing: editing)
         let slot = i % frames.count
         let out = frames[slot].baseAddress!
         let start = DispatchTime.now().uptimeNanoseconds
@@ -95,7 +106,7 @@ private final class Desktop {
     }
     times.sort()
     print(
-      tiles ? "Tiles " : "Strips",
+      format.rawValue,
       String(
         format: "median %.2f ms, p95 %.2f ms, mean %.2f MB/frame", times[49], times[94],
         Double(payload) / 1e8))
@@ -103,7 +114,11 @@ private final class Desktop {
   static func main() throws {
     let screen = Desktop()
     print("100 rapid 5K drags, encode + decode only, each frame compared byte for byte")
-    try measure(screen, tiles: false)
-    try measure(screen, tiles: true)
+    try measure(screen, format: .strips)
+    try measure(screen, format: .tiles)
+    try measure(screen, format: .residuals)
+    print("Same moves with simultaneous pixel edits")
+    try measure(screen, format: .tiles, editing: true)
+    try measure(screen, format: .residuals, editing: true)
   }
 }

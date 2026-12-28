@@ -14,15 +14,20 @@ enum {
   Height = H * Rows,
   Pitch = Width * 4,
   TileBytes = W * H * 4,
+  Residual = 0x8000,
   Solid = 0xffff,
   RGB = 0x8000
 };
+
+static const uint64_t columnMask = (1ULL << Columns) - 1;
 
 // Wire format on Apple silicon (little endian). A motion vector followed by
 // strictly increasing tile IDs. Rectangles are relative to the tile. Size zero
 // copies the shifted rectangle from the previous *complete* frame. A solid
 // carries one BGRA value. Values above 0x8000 flag packed opaque colors.
-// Otherwise the bytes are raw or a smaller LZ4 block.
+// Otherwise the bytes are raw or a smaller LZ4 block. In TIL2 only, bit
+// 15 of the index denotes a full tile of LZ4-compressed XOR differences
+// from the shifted reference. The size field is then a plain byte count.
 typedef struct {
   int16_t dx, dy;
 } Motion;
@@ -30,7 +35,11 @@ typedef struct {
   uint16_t index, size;
   uint8_t x, y, w, h;
 } Record;
-_Static_assert(sizeof(Record) == 8 && sizeof(Motion) == 4, "Wire layout");
+_Static_assert(sizeof(Record) == 8 && sizeof(Motion) == DSSHeaderBytes,
+               "Wire layout");
+_Static_assert(Columns *Rows < Residual, "Tile indices reserve the high bit");
+_Static_assert(Rows <= 64 && Columns < 64, "Tile masks fit in 64 bits");
+_Static_assert(TileBytes == RGB, "A full raw tile fits below packed colors");
 
 static inline const uint8_t *at(DSSImage image, int x, int y) {
   return (const uint8_t *)image.pixels + y * image.pitch + x * 4;
@@ -110,6 +119,16 @@ typedef struct {
   int count, checked, score;
 } Votes;
 
+// Allow two changed pixels per group of 16 during the search. A successful
+// estimate alone can never authorize a copy. NEON represents true as -1.
+static inline bool alike(const uint8_t *a, const uint8_t *b) {
+  uint32x4_t count = vdupq_n_u32(0);
+  for (int i = 0; i < 64; i += 16)
+    count = vsubq_u32(count, vceqq_u32(vreinterpretq_u32_u8(vld1q_u8(a + i)),
+                                       vreinterpretq_u32_u8(vld1q_u8(b + i))));
+  return vaddvq_u32(count) >= 14;
+}
+
 // Stop when a candidate covers almost all sampled changes or the search
 // budget is exhausted. The encoder still verifies every reused pixel.
 static bool consider(Votes *v, DSSImage now, DSSImage old, Motion m) {
@@ -125,15 +144,80 @@ static bool consider(Votes *v, DSSImage now, DSSImage old, Motion m) {
   for (int i = 0; i < v->count; i++) {
     int x = v->samples[i].x, y = v->samples[i].y;
     if (inside(x + m.dx, y + m.dy, 32, 4) &&
-        equalRect(at(now, x, y), now.pitch, at(old, x + m.dx, y + m.dy),
-                  old.pitch, 32, 4))
+        alike(at(now, x, y), at(old, x + m.dx, y + m.dy)) &&
+        alike(at(now, x, y + 3), at(old, x + m.dx, y + 3 + m.dy)))
       score++;
   }
   if (score > v->score) {
     v->score = score;
     v->best = m;
   }
-  return score * 10 >= v->count * 9;
+  return score * 100 >= v->count * 85;
+}
+
+// Use a small local marker before trying the much wider landmarks. The
+// red and green channels are sufficient for a first pass, and ignoring the
+// bottom two bits makes the search less sensitive to dither.
+static inline uint32_t marker(const uint8_t *p) {
+  uint32_t a, b, c;
+  memcpy(&a, p, 4);
+  memcpy(&b, p + 20, 4);
+  memcpy(&c, p + 44, 4);
+  a &= 0x00fcfc00;
+  b &= 0x00fcfc00;
+  c &= 0x00fcfc00;
+  if (a == b && b == c)
+    return 0;
+  uint32_t hash = a * 0x85ebca77u ^ b * 0xc2b2ae3du ^ c * 0x27d4eb2fu;
+  return (hash ^ (hash >> 16)) & (Entries - 1);
+}
+static bool sparseTranslation(Votes *v, DSSImage now, DSSImage old,
+                              const uint64_t *dirty, int *table) {
+  memset(table, 0, Entries * sizeof(*table));
+  for (int y = 79; y < Height - 4; y += 211) {
+    for (uint64_t bits = dirty[y / H] & columnMask; bits; bits &= bits - 1) {
+      int l = __builtin_ctzll(bits) * W;
+      const uint8_t *p = at(old, l, y);
+      for (int x = 0; x < W - 16; ++x) {
+        unsigned k = marker(p + x * 4);
+        // A repeated marker or a hash collision is ambiguous.
+        if (k)
+          table[k] = table[k] ? -1 : y * Width + l + x;
+      }
+    }
+  }
+  for (int x = 231; x <= Width - 128; x += 281) {
+    for (int row = 0; row < Rows; row++) {
+      if (!(dirty[row] & (1ULL << (x / W))))
+        continue;
+      for (int j = 0; j < H - 4; j++) {
+        int y = row * H + j;
+        const uint8_t *p = at(now, x, y);
+        unsigned k = marker(p);
+        if (!k)
+          continue;
+        int idx = table[k];
+        if (idx <= 0)
+          continue;
+        int xx = idx % Width, yy = idx / Width;
+        if ((xx == x && yy == y) || !inside(xx, yy, 128, 78) ||
+            y + 77 >= Height || !alike(p, at(old, xx, yy)) ||
+            !alike(at(now, x + 16, y + 3), at(old, xx + 16, yy + 3)) ||
+            !alike(at(now, x + 111, y + 77), at(old, xx + 111, yy + 77)) ||
+            !memcmp(p, at(old, x, y), 64))
+          continue;
+        // A diagonal gradient can look identical one pixel away. Leave
+        // those offsets to the wider landmark search.
+        if (alike(p, at(now, x - 1, y + 1)) || alike(p, at(now, x + 1, y + 1)))
+          continue;
+        if (v->checked >= 16)
+          return false;
+        if (consider(v, now, old, (Motion){xx - x, yy - y}))
+          return true;
+      }
+    }
+  }
+  return false;
 }
 
 // Ignore slight color variations on flat surfaces when scoring movement.
@@ -152,18 +236,20 @@ static Motion translation(DSSImage now, DSSImage old, const uint64_t *dirty,
     return none;
   int area = 0;
   for (int i = 0; i < Rows; ++i)
-    area += __builtin_popcountll(dirty[i]);
+    area += __builtin_popcountll(dirty[i] & columnMask);
   if (area < 8)
     return none;
 
   // A coprime stride walks the entire grid before repeating. Each 32x4
   // sample fits inside its tile, including the last row and column.
   Votes votes = {0};
+  int examined = 0;
   for (int i = 0; i < Rows * Columns && votes.count < SampleLimit; ++i) {
     int id = (i * 487 + 939) % (Rows * Columns);
     int col = id % Columns, row = id / Columns;
     if (!(dirty[row] & (1ULL << col)))
       continue;
+    examined++;
     int x = col * W + 17 + (row * 37 + col * 11) % 64,
         y = row * H + 12 + (row * 29 + col * 17) % 38;
     if (!memcmp(at(now, x, y), at(old, x, y), 128) || !contrast(at(now, x, y)))
@@ -182,6 +268,16 @@ static Motion translation(DSSImage now, DSSImage old, const uint64_t *dirty,
     const uint8_t *p = at(now, x, y);
     if (!textured(p) || !memcmp(p, at(old, x, y), 32))
       continue;
+    // After the first local probe, search a sparse grid. Preserve the
+    // original vote budget for ambiguous text and repeated gradients.
+    if (probes == 1 && votes.count >= 12) {
+      Votes fast = votes;
+      if (sparseTranslation(&fast, now, old, dirty, table))
+        return fast.best;
+      // Keep a weaker estimate only as a fallback for the wider search.
+      if (!votes.score)
+        votes.best = fast.best;
+    }
     probes++;
     for (int d = 1; d <= 320; ++d) {
       if (y >= d &&
@@ -215,7 +311,11 @@ static Motion translation(DSSImage now, DSSImage old, const uint64_t *dirty,
     }
   next:;
   }
-  if (area < 24)
+
+  // If every probe changed substantially and neither search found
+  // consistent motion, skip the expensive sweep through unrelated images.
+  if (area < 24 || (!votes.score && votes.count == SampleLimit &&
+                    examined == SampleLimit && probes == 8))
     return votes.best;
   memset(table, 0, Entries * sizeof(*table));
   for (int y = 81; y <= Height - LandmarkHeight; y += 157) {
@@ -362,6 +462,7 @@ typedef struct {
   size_t size;
   uint8_t *scratch;
   uint8_t packed[TileBytes];
+  uint8_t delta[TileBytes];
   uint8_t data[DSSRowCapacity];
 } Lane;
 
@@ -369,11 +470,12 @@ struct DSSTiles {
   DSSImage image, previous;
   const uint64_t *dirty;
   Motion shift;
+  bool predict;
   int table[Entries];
   Lane lanes[Rows];
   uint8_t packet[DSSPacketLimit];
 };
-DSSTiles *DSSCreateTiles(void) {
+DSSTiles *DSSCreateTiles(bool residuals) {
   DSSTiles *t = calloc(1, sizeof(DSSTiles));
   if (!t)
     return NULL;
@@ -385,6 +487,7 @@ DSSTiles *DSSCreateTiles(void) {
       return NULL;
     }
   }
+  t->predict = residuals;
   return t;
 }
 void DSSFreeTiles(DSSTiles *t) {
@@ -429,6 +532,27 @@ static bool trim(Record *r, const uint8_t *a, size_t sa, const uint8_t *b,
   return true;
 }
 
+// Try a compact lossless residual on shifted tiles with small edits.
+// The samples only select a coding. All bytes are always reconstructed.
+static size_t prediction(Lane *lane, uint8_t *out, const uint8_t *src,
+                         size_t stride, const uint8_t *base, size_t pitch) {
+  // A vertical scroll can leave most of a tile similar but reveal an
+  // expensive new strip along one edge. Check both ends before encoding.
+  const size_t middle = (W - 16) / 2 * 4;
+  if (!alike(src + middle, base + middle) ||
+      !alike(src + (H - 1) * stride + middle, base + (H - 1) * pitch + middle))
+    return 0;
+  for (int y = 0; y < H; y++) {
+    for (int x = 0; x < W * 4; x += 16) {
+      const uint8x16_t v = veorq_u8(vld1q_u8(src + y * stride + x),
+                                    vld1q_u8(base + y * pitch + x));
+      vst1q_u8(lane->delta + y * W * 4 + x, v);
+    }
+  }
+  return compression_encode_buffer(out, TileBytes / 4, lane->delta, TileBytes,
+                                   lane->scratch, COMPRESSION_LZ4_RAW);
+}
+
 static void encodeRow(void *context, size_t row) {
   DSSTiles *t = context;
   Lane *lane = &t->lanes[row];
@@ -436,7 +560,7 @@ static void encodeRow(void *context, size_t row) {
   DSSImage now = t->image, old = t->previous;
   const int dx = t->shift.dx, dy = t->shift.dy;
   if (old.pixels && now.pitch == Pitch && old.pitch == Pitch &&
-      t->dirty[row] == UINT64_MAX &&
+      (t->dirty[row] & columnMask) == columnMask &&
       !memcmp(at(now, 0, row * H), at(old, 0, row * H), Pitch * H)) {
     lane->size = 0;
     return;
@@ -444,7 +568,8 @@ static void encodeRow(void *context, size_t row) {
   for (int col = 0; col < Columns; ++col) {
     if (old.pixels && !(t->dirty[row] & (1ULL << col)))
       continue;
-    int x = col * W, y = (int)row * H;
+    const int ox = col * W, oy = (int)row * H;
+    int x = ox, y = oy;
     Record record = {row * Columns + col, 0, 0, 0, W, H};
     const uint8_t *src = at(now, x, y);
     if (old.pixels) {
@@ -477,6 +602,12 @@ static void encodeRow(void *context, size_t row) {
       memcpy(out, lane->packed, 4);
       record.size = Solid;
       n = 4;
+    } else if (t->predict && old.pixels && bytes >= TileBytes / 2 &&
+               inside(ox + dx, oy + dy, W, H) &&
+               (n = prediction(lane, out, at(now, ox, oy), now.pitch,
+                               at(old, ox + dx, oy + dy), old.pitch))) {
+      // The difference covers the entire tile even if trim removed an edge.
+      record = (Record){record.index | Residual, n, 0, 0, W, H};
     } else if ((n = packRGB(out, lane->packed, bytes))) {
       record.size = RGB | n;
     } else {
@@ -494,6 +625,18 @@ static void encodeRow(void *context, size_t row) {
   lane->size = size;
 }
 
+// For a caret or small selection, dispatching 45 jobs costs more than
+// doing the work on the capture or decode queue.
+static void applyRows(uint64_t rows, void *context,
+                      void (*work)(void *, size_t)) {
+  if (__builtin_popcountll(rows) <= 2) {
+    for (uint64_t mask = rows; mask; mask &= mask - 1)
+      work(context, __builtin_ctzll(mask));
+  } else {
+    dispatch_apply_f(Rows, DISPATCH_APPLY_AUTO, context, work);
+  }
+}
+
 size_t DSSEncode(DSSTiles *t, DSSImage image, DSSImage previous,
                  const uint64_t *dirty, const void **output) {
   if (!t || !dirty || !output || !image.pixels || image.pitch < Pitch ||
@@ -504,11 +647,17 @@ size_t DSSEncode(DSSTiles *t, DSSImage image, DSSImage previous,
   t->dirty = dirty;
   t->shift = translation(image, previous, dirty, t->table, t->shift);
   memcpy(t->packet, &t->shift, sizeof(Motion));
-  dispatch_apply_f(Rows, DISPATCH_APPLY_AUTO, t, encodeRow);
+  uint64_t rows = 0;
+  for (int i = 0; i < Rows; i++)
+    if (!previous.pixels || (dirty[i] & columnMask))
+      rows |= 1ULL << i;
+  applyRows(rows, t, encodeRow);
   t->image = t->previous = (DSSImage){0};
   t->dirty = NULL;
   size_t bytes = sizeof(Motion);
   for (int i = 0; i < Rows; ++i) {
+    if (!(rows & (1ULL << i)))
+      continue;
     Lane *lane = &t->lanes[i];
     memcpy(t->packet + bytes, lane->data, lane->size);
     bytes += lane->size;
@@ -595,14 +744,25 @@ static void decodeRow(void *context, size_t row) {
         }
         tile = scratch;
       }
-      copyRect(dst, Pitch, tile, r.w * 4, r.w, r.h);
+      if (r.index & Residual) {
+        const uint8_t *from =
+            d->previous + (y + d->shift.dy) * Pitch + (x + d->shift.dx) * 4;
+        for (int j = 0; j < H; j++)
+          for (int k = 0; k < W * 4; k += 16)
+            vst1q_u8(dst + j * Pitch + k,
+                     veorq_u8(vld1q_u8(from + j * Pitch + k),
+                              vld1q_u8(tile + j * W * 4 + k)));
+      } else {
+        copyRect(dst, Pitch, tile, r.w * 4, r.w, r.h);
+      }
       p += r.size;
     }
   }
 }
 
 bool DSSDecode(const void *packet, size_t count, void *output,
-               const void *previous, const uint64_t *stale, uint64_t *changed) {
+               const void *previous, const uint64_t *stale, uint64_t *changed,
+               bool residuals) {
   if (!packet || !output || !stale || !changed || count < sizeof(Motion) ||
       count > DSSPacketLimit || output == previous)
     return false;
@@ -617,7 +777,13 @@ bool DSSDecode(const void *packet, size_t count, void *output,
       return false;
     Record r;
     memcpy(&r, p, sizeof(Record));
+    const bool residual = (r.index & Residual) != 0;
+    r.index &= ~Residual;
     const int row = r.index / Columns, col = r.index % Columns;
+    if (residual && (!residuals || !previous || r.w != W || r.h != H ||
+                     !r.size || r.size > TileBytes / 4 ||
+                     !inside(col * W + d.shift.dx, row * H + d.shift.dy, W, H)))
+      return false;
     if (r.index <= last || row >= Rows || !r.w || !r.h || r.x + r.w > W ||
         r.y + r.h > H)
       return false;
@@ -639,7 +805,11 @@ bool DSSDecode(const void *packet, size_t count, void *output,
   }
   if (!previous && last != Rows * Columns - 1)
     return false;
-  dispatch_apply_f(Rows, DISPATCH_APPLY_AUTO, &d, decodeRow);
+  uint64_t rows = 0;
+  for (int i = 0; i < Rows; i++)
+    if ((d.rows[i].changes | stale[i]) & columnMask)
+      rows |= 1ULL << i;
+  applyRows(rows, &d, decodeRow);
   for (int i = 0; i < Rows; ++i) {
     if (d.rows[i].invalid)
       return false;

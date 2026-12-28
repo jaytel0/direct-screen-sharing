@@ -96,6 +96,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
   var sessionActivity: NSObjectProtocol?
   var hiddenViewer = false
   var viewerMode = ViewerMode()
+  private var lastLocalApp: NSRunningApplication?
   var control = NSButton(checkboxWithTitle: "Allow keyboard and mouse", target: nil, action: nil)
   var alertText: String?
   var configuring = false
@@ -103,6 +104,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
   var started = Date()
   var waiting = false
   func applicationWillFinishLaunching(_ notification: Notification) {
+    rememberLocalApp(NSWorkspace.shared.frontmostApplication)
+    NSWorkspace.shared.notificationCenter.addObserver(
+      self, selector: #selector(appActivated), name: NSWorkspace.didActivateApplicationNotification,
+      object: nil)
     // Start as an agent so Launch Services never adds a hidden Dock icon
     // back on reopen. Promote to a normal app by default.
     if appearance.showInDock { NSApp.setActivationPolicy(.regular) }
@@ -440,11 +445,60 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     return reason != keyAELaunchedAsLogInItem && reason != keyAELaunchedAsServiceItem
   }
 
+  // Finder and Spotlight can also reopen a running app. Only the Dock
+  // should turn a forwarded click into a request to switch desktops.
+  @MainActor private var reopenedFromDock: Bool {
+    guard let event = NSAppleEventManager.shared().currentAppleEvent,
+      let pid = event.attributeDescriptor(forKeyword: keySenderPIDAttr)?.int32Value, pid > 0
+    else { return false }
+    return NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "com.apple.dock"
+  }
+
   func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool
   {
-    if appearance.bothHidden { showSettings() } else { showApp() }
+    if appearance.bothHidden {
+      showSettings()
+    } else if appearance.showInDock, !waiting, let host, reopenedFromDock,
+      host.returnToMainMac()
+    {
+      // Don't leave our own app focused on the shared desktop.
+      DispatchQueue.main.async { self.restoreLocalApp() }
+    } else {
+      showApp()
+    }
     return false
   }
+
+  @MainActor @objc private func appActivated(_ notification: Notification) {
+    rememberLocalApp(
+      notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)
+  }
+
+  @MainActor private func rememberLocalApp(_ app: NSRunningApplication?) {
+    guard let app, app.activationPolicy == .regular, app != .current else { return }
+    lastLocalApp = app
+  }
+
+  @MainActor private func restoreLocalApp() {
+    guard NSApp.isActive else { return }
+    if let target = lastLocalApp, !target.isTerminated, !target.isHidden {
+      NSApp.yieldActivation(to: target)
+      if target.activate(from: .current, options: []) { return }
+    }
+    // The previous app may have quit while the viewer was in front.
+    NSApp.hide(nil)
+  }
+
+  @MainActor func handleDockReturn(_ id: UInt16, from session: Session) {
+    guard active === session, let viewer, viewer.surface.session === session,
+      viewer.surface.canControl, viewer.surface.dockClick.take(matching: id) != nil,
+      !waiting, !sleeping, !hiddenViewer, !viewer.changingMode,
+      viewer.win.isKeyWindow, viewer.win.isOnActiveSpace, viewer.surface.buttons.isEmpty,
+      NSApp.modalWindow == nil
+    else { return }
+    restoreLocalApp()
+  }
+
   @objc func showApp() {
     NSApp.activate(ignoringOtherApps: true)
     relaunch = nil
@@ -540,7 +594,16 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     generation += 1
     let token = generation
     let identity = discovery.identity
-    let rate = incoming == nil ? Viewer.targetScreen?.maximumFramesPerSecond ?? 60 : 120
+    let endpoint = discovery.endpoint
+    let v2 = peer.info.tileVersion == 2
+    let rate: Int
+    if incoming == nil {
+      let screen = reconnectWindow?.screen ?? Viewer.targetScreen
+      let hz = screen?.maximumFramesPerSecond ?? 60
+      rate = v2 ? CaptureRate.preferred(for: hz) : hz
+    } else {
+      rate = v2 ? 240 : 120
+    }
     let offer = peer.info.tiles == 1 ? rate : nil
     if incoming == nil {
       heading("Connecting…", peer.info.name, model: peer.info.model)
@@ -548,9 +611,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     DispatchQueue.global(qos: .userInitiated).async {
       do {
-        let wire = try incoming ?? Wire.connect(peer.ip, listen: false)
+        let wire = try incoming ?? Wire.connect(on: endpoint, to: peer.ip)
         let session = try Session(
-          wire, identity: identity, peer: peer.info.key, host: incoming != nil, offerRate: offer)
+          wire, identity: identity, peer: peer.info.key, host: incoming != nil, offerRate: offer,
+          offerResiduals: v2)
         DispatchQueue.main.async {
           guard self.generation == token else {
             wire.stop()

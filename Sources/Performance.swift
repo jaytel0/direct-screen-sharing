@@ -4,6 +4,7 @@ import OSLog
 // Local debugging only. Measure the pipeline at each boundary without
 // storing image data, input values, machine names or network addresses.
 final class FrameRate {
+  private static let log = Logger(subsystem: "org.directscreensharing.mac", category: "frames")
   private let name: String
   private let lock = NSLock()
   private var first = 0.0
@@ -31,11 +32,17 @@ final class FrameRate {
     guard now - first >= 0.995 else { return }
     let fps = Int((Double(count) / (now - first)).rounded())
     let gap = Int((longest * 1000).rounded())
-    let us = Int(work * 1e6 / Double(count))
-    let kb = bytes / count / 1000
-    Logger(subsystem: "org.directscreensharing.mac", category: "frames").debug(
-      "\(self.name,privacy:.public) \(fps,privacy:.public) fps, longest gap \(gap,privacy:.public) ms, mean \(us,privacy:.public) us, \(kb,privacy:.public) kB/frame"
-    )
+    if started != nil {
+      let us = Int(work * 1e6 / Double(count))
+      let kb = bytes / count / 1000
+      Self.log.debug(
+        "\(self.name,privacy:.public) \(fps,privacy:.public) fps, longest gap \(gap,privacy:.public) ms, mean \(us,privacy:.public) us, \(kb,privacy:.public) kB/frame"
+      )
+    } else {
+      Self.log.debug(
+        "\(self.name,privacy:.public) \(fps,privacy:.public) fps, longest gap \(gap,privacy:.public) ms"
+      )
+    }
     reset(now)
   }
 
