@@ -2,7 +2,7 @@ SHELL := /bin/bash
 export MACOSX_DEPLOYMENT_TARGET = 14.0
 APP := build/bundle
 SPARKLE := -F build/sparkle -framework Sparkle -Xlinker -rpath -Xlinker @executable_path/../Frameworks
-CORE := Sources/Pairing.swift Sources/Role.swift Sources/Discovery.swift Sources/Transport.swift Sources/Frames.swift Sources/ScreenTiles.swift Sources/Input.swift Sources/Clipboard.swift Sources/Shortcuts.swift Sources/Cursor.swift Sources/Maintenance.swift
+CORE := Sources/Pairing.swift Sources/Role.swift Sources/Discovery.swift Sources/Transport.swift Sources/Frames.swift Sources/ScreenTiles.swift Sources/Input.swift Sources/Shortcuts.swift Sources/Maintenance.swift
 DISPLAY := Sources/Performance.swift Sources/Presentation.swift
 DOCK_ICONS := $(addprefix Art/,StudioDisplay.png MacMini.png iMac.png MacBook.png)
 .PHONY: all test clean

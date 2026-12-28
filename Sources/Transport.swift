@@ -261,38 +261,10 @@ final class Session {
     try send(Data([Self.dockReturn, UInt8(id >> 8), UInt8(truncatingIfNeeded: id)]))
   }
 
-  // The answer to a viewer that offered clipboard packets. Never send it first.
-  // An older viewer would reject the record.
-  private static let clipboardReady = Data([0x43, 1])
-  func sendClipboardReady() throws {
-    guard tileRate != nil else { throw Fault.invalid }
-    try send(Self.clipboardReady)
-  }
-
-  // Announces a pointer shape in the next record. Only for a viewer that offered
-  // to draw it.
-  private static let cursorNext = Data([0x50])
-  func sendCursor(_ shape: CursorShape) throws {
-    guard tileRate != nil else { throw Fault.invalid }
-    try send(Self.cursorNext)
-    try send(shape.packet)
-  }
-
-  func receiveFrame(
-    onDockReturn: (UInt16) -> Void, onClipboardReady: () -> Void = {},
-    onCursor: (CursorShape) -> Void = { _ in }
-  ) throws -> Data {
+  func receiveFrame(onDockReturn: (UInt16) -> Void) throws -> Data {
     var packet = try receive(limit: Self.chunkBytes)
-    while packet.count < DSSHeaderBytes {
-      if packet.count == 3 && packet.first == Self.dockReturn {
-        onDockReturn(UInt16(packet[1]) << 8 | UInt16(packet[2]))
-      } else if packet == Self.clipboardReady {
-        onClipboardReady()
-      } else if packet == Self.cursorNext {
-        onCursor(try CursorShape(decoding: receive(limit: CursorShape.limit)))
-      } else {
-        throw Fault.invalid
-      }
+    while packet.count == 3 && packet.first == Self.dockReturn {
+      onDockReturn(UInt16(packet[1]) << 8 | UInt16(packet[2]))
       packet = try receive(limit: Self.chunkBytes)
     }
     if packet.count == Self.chunkBytes {

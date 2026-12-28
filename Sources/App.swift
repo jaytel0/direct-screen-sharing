@@ -57,7 +57,6 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     defer: false)
   let stack = NSStackView()
   let discovery = Discovery()
-  let clipboard = ClipboardSource()
   var role = UserDefaults.standard.string(forKey: "role").flatMap(Role.init(rawValue:))
   var choosing = false
   var viewOnly = UserDefaults.standard.bool(forKey: "viewOnly") {
@@ -96,12 +95,6 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
   var displayDeadline: TimeInterval?
   var sessionActivity: NSObjectProtocol?
   var hiddenViewer = false
-  var forwardShortcuts = UserDefaults.standard.object(forKey: "forwardShortcuts") as? Bool ?? true {
-    didSet {
-      UserDefaults.standard.set(forwardShortcuts, forKey: "forwardShortcuts")
-      viewer?.refreshKeyboard()
-    }
-  }
   var viewerMode = ViewerMode()
   private var lastLocalApp: NSRunningApplication?
   var control = NSButton(checkboxWithTitle: "Allow keyboard and mouse", target: nil, action: nil)
@@ -443,9 +436,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
   }
   func applicationDidBecomeActive(_ note: Notification) {
     refreshAccess()
-    viewer?.refreshKeyboard()
+    viewer?.restoreKeyboardFocus()
   }
-  func applicationDidResignActive(_ note: Notification) { viewer?.resignKeyboard() }
+  func applicationDidResignActive(_ note: Notification) { viewer?.surface.releaseInput() }
   // A manual launch is also the way back into Settings with both icons hidden.
   // Keep login and update launches quiet.
   @MainActor private var userOpenedApp: Bool {
@@ -554,7 +547,6 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     if !idle {
       restoreViewerMode()
-      viewer?.refreshKeyboard()
       viewer?.reportActivity(away: viewerAway)
       // TCP keepalives detect a lost cable even when the desktop is still.
       // Discovery packets can be delayed while either app is in the background.

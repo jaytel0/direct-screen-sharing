@@ -21,9 +21,6 @@ func inputDeliveryTests() {
       }
       if i == 1 { readReply.signal() }
       if i == 2 { thirdQueued.signal() }
-      // Clipboard writes are synchronous on this same queue. A paste
-      // after the write must never run before it.
-      if i == 30 { queue.sync { events.received.append(-1) } }
     }
     queue.async { done.signal() }
   }
@@ -31,8 +28,8 @@ func inputDeliveryTests() {
   precondition(thirdQueued.wait(timeout: .now() + 0.02) == .timedOut)
   resume.signal()
   precondition(done.wait(timeout: .now() + 3) == .success)
-  precondition(events.received == Array(0...30) + [-1] + Array(31..<64))
-  print("PASS bounded input delivery, reply progress, event and clipboard ordering")
+  precondition(events.received == Array(0..<64))
+  print("PASS bounded input delivery, reply progress and event ordering")
 }
 
 func displayBufferTests() throws {
@@ -203,6 +200,7 @@ func coarseDamageTests() throws {
     previous.deallocate()
     for slot in slots { slot.deallocate() }
   }
+  memset(image, 0, pitch * height)
   for y in 0..<height {
     let row = (image + y * pitch).assumingMemoryBound(to: UInt32.self)
     for x in 0..<width {
@@ -217,6 +215,7 @@ func coarseDamageTests() throws {
   let old = DSSImage(pixels: previous, pitch: pitch)
   try decoder.decode(Data(try coarse.encode(now, previous: nil, damage: .full)), into: 0)
   // Nothing changed, first and last pixel, and one letter across two tiles.
+  for y in 0..<height { memset(image + y * pitch + strideBytes, 0xdd, pitch - strideBytes) }
   let still = try coarse.encode(now, previous: old, damage: .full).count
   precondition(still == DSSHeaderBytes)
   let letter = CGRect(x: 1270, y: 636, width: 18, height: 30)
@@ -262,5 +261,22 @@ func coarseDamageTests() throws {
   let stopped = Data(try coarse.encode(now, previous: old, damage: .full))
   precondition(stopped.count == 16)
   try verify(stopped, in: 0)
-  print("PASS coarse damage, consecutive scrolls and a single-pixel edit after motion")
+  // Put the first difference on the last line of every tile, then touch
+  // the top of one tile. A narrow scan must not reuse the earlier line hint.
+  for (slot, line) in [(1, 63), (0, 0)] {
+    memcpy(previous, image, pitch * height)
+    let damage: Damage
+    if slot == 1 {
+      for y in stride(from: line, to: height, by: 64) {
+        let row = (image + y * pitch).assumingMemoryBound(to: UInt32.self)
+        for x in stride(from: 127, to: width, by: 128) { row[x] ^= 0x55_aa33 }
+      }
+      damage = .full
+    } else {
+      image.assumingMemoryBound(to: UInt32.self).pointee ^= 0x55_aa33
+      damage = Damage(rects: [CGRect(x: 0, y: 0, width: 1, height: 1)])
+    }
+    try verify(Data(try coarse.encode(now, previous: old, damage: damage)), in: slot)
+  }
+  print("PASS coarse damage, padding, scrolling and first/last scanline edits")
 }

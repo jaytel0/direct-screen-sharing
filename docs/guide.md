@@ -21,35 +21,17 @@ Switching back from the shared Dock requires keyboard and mouse control and vers
 
 You can also swipe between desktops or use Mission Control. Press **Control-Command-F** to toggle full screen. The app remembers your choice.
 
+Click inside the shared desktop to type on the other Mac. Switching apps or Spaces, opening a local menu, or putting the display to sleep releases any held keys and mouse buttons. **Command-C** and **Command-V** use the focused Mac’s clipboard. Direct Screen Sharing keeps the two clipboards separate.
+
 Both Macs open the app at login and reconnect automatically. If the cable disconnects, the app covers the remote desktop and holds its Space for up to two minutes while the connection recovers.
 
 | To | How |
 | --- | --- |
-| Hide the window and keep sharing | Choose **Window → Close** on the Main Mac. Reopen the viewer from the Dock or menu bar. |
+| Hide the window and keep sharing | Press **Command-W**. Reopen it from the Dock or menu bar. |
 | Stop sharing temporarily | Choose **Pause** in the menu bar, then **Resume** when ready. |
-| Quit and keep the pairing | Choose **Quit Direct Screen Sharing** from its menu on the Main Mac. Reopen the app to reconnect. |
+| Quit and keep the pairing | Press **Command-Q**. Reopen the app to reconnect. |
 | Stop launching at login | Turn off **Open at Login** in the menu bar. |
 | Pair with a different Mac | Choose **Forget Mac** on both Macs first. |
-
-## Keyboard shortcuts
-
-Click inside the remote desktop to give it keyboard focus. With **Forward App Shortcuts** on (the default), **Command-Q** quits the active app on the Secondary Mac and **Command-W** closes its window or tab. Switch to a local app or another desktop and shortcuts work on the Main Mac again. View-only sessions never forward input.
-
-For global shortcuts such as search and screen capture, choose **Allow Global Shortcuts…** from the Main Mac’s Direct Screen Sharing menu bar or Dock menu. In **System Settings → Privacy & Security**, enable Direct Screen Sharing under **Accessibility** (called **Device Control and Data Access** on newer systems). The menu item disappears once access is granted. Ordinary app shortcuts such as **Command-Q** work without this permission.
-
-The Secondary Mac uses its own shortcut assignments. For example, if you use Raycast and CleanShot on both Macs, set the same keys in each copy. **Command-Space** then opens search and **Shift-Command-4** starts an area capture on the focused Mac. Select the thumbnail’s pencil to edit the screenshot there.
-
-**Command-Tab**, **Control-Arrow**, **Control-Command-F** and **Command-Comma** stay on the Main Mac for switching apps, changing Spaces, toggling full screen and opening Direct Screen Sharing settings. To keep global shortcuts and **Command-Q** and **Command-W** local, turn off **Forward App Shortcuts** in the Main Mac’s menu bar or Dock menu. Ordinary typing and in-app editing shortcuts still go to the remote window.
-
-## Copy, paste and zoom
-
-Copy text or an image on the Main Mac, switch to the other Mac and paste. The copy is sent when you switch, so nothing leaves the Main Mac while you work there. If macOS asks whether Direct Screen Sharing can paste from other apps, allow it on the Main Mac.
-
-Only plain text and images are sent, up to 128 MB. Formatting, files and anything a password manager marks as secret stay on the Main Mac. Copies made on the Secondary Mac stay there. Both Macs need a version with this feature. View-only sharing doesn’t send the clipboard.
-
-Pinch on a trackpad to zoom in the other Mac’s apps. This also needs the new version on both Macs.
-
-The pointer changes shape with whatever is under it on the other Mac, such as a text field or a link. This needs the new version on both Macs and control turned on.
 
 ## Dock and menu bar
 
@@ -77,7 +59,7 @@ If you used an early preview, quit it and replace it on both Macs once. If Keych
 
 ## Privacy and limits
 
-Desktop pixels, input and copied content stay on the cable. The optional update check contacts GitHub. There are no accounts, analytics, or cloud relays.
+Desktop pixels and input stay on the cable. The optional update check contacts GitHub. There are no accounts, analytics, or cloud relays.
 
 Each Mac advertises its name, role, readiness, device category, and public key on the bridge. It saves its private key, the paired public key, role, and control setting in the local Keychain. Connections use Curve25519 and separate AES-GCM keys for video and input. The initial pairing relies on your cable and approval. The other Mac supplies its own name, so keep other devices off the bridge. The protocol has not undergone an independent security audit.
 
@@ -87,7 +69,7 @@ The Main Mac selects a display when it connects. With both Macs updated, the Sec
 
 A 60 Hz display can show at most 60 distinct images per second. Frame rate also depends on the source app, both Macs and how much changes between frames. Still desktops can stop sending images entirely. All transmitted changes preserve the original pixel values.
 
-macOS can reserve some system shortcuts for the Main Mac. Audio, copying from the Secondary Mac to the Main Mac, file transfer, other multi-touch gestures, and control before login aren’t supported.
+Some system shortcuts stay local. Audio, shared clipboard, file transfer, native multi-touch gestures, and control before login aren’t supported.
 
 ## Build from source
 
@@ -109,6 +91,6 @@ The first build downloads a pinned, checksum-verified copy of [Sparkle](https://
 
 Run the capture and display tests from a terminal with Screen Recording access, one at a time on a Mac without an active Direct 5K virtual display. Each test captures only its own window and stores no images.
 
-The display test counts distinct display timestamps and reports the median and 95th-percentile delay from a ready frame to that timestamp. It checks color, orientation and the last image after restoring and resizing the window. Physical panel response and the time from a mouse click to a ready image are outside this measurement.
+The display test counts distinct display timestamps and reports the median and 95th-percentile delay from a ready frame to that timestamp. It checks that the top, middle and bottom of each image show the same frame number. It also checks color, orientation and the last image after restoring and resizing the window. Physical panel response and the time from a mouse click to a ready image are outside this measurement.
 
 [Publishing instructions](../Release/README.md) · [MIT license](../LICENSE)

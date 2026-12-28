@@ -145,7 +145,6 @@ func streamingTests() throws {
           try host.send(Data([1, 2, 3]))
         } else {
           rejects { try host.sendDockReturn(1) }
-          rejects { try host.sendClipboardReady() }
         }
       } catch { fatalError("Test host failed: \(error)") }
     }
