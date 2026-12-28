@@ -39,6 +39,8 @@ Only plain text and images are sent, up to 128 MB. Formatting, files and anythin
 
 Pinch on a trackpad to zoom in the other Mac’s apps. This also needs the new version on both Macs.
 
+The pointer changes shape with whatever is under it on the other Mac, such as a text field or a link. This needs the new version on both Macs and control turned on.
+
 Screenshot shortcuts can follow the desktop you’re looking at. On the Main Mac, choose **Allow Screenshot Shortcuts…** in the menu bar and turn on Direct Screen Sharing under **Accessibility**. While the other Mac’s desktop is in front, **Command-Shift** with **3**, **4**, **5**, **6** or **7** goes to its screenshot app. Adding **Control** works too. On your own desktop, the shortcuts work as before.
 
 ## Dock and menu bar

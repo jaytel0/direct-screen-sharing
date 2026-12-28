@@ -18,6 +18,8 @@ struct Input: Codable {
   var dockClick: UInt16?
   // The first release of a session says the viewer can send clipboard packets.
   var clipboard: UInt8?
+  // It also says the viewer can draw the Secondary Mac's pointer shape.
+  var cursor: UInt8?
   // A trackpad pinch, using phase above. Sent as a move, so an older host only
   // sees the pointer stay where it is.
   var zoom: Double?
@@ -47,7 +49,7 @@ struct Input: Codable {
   // Each optional field belongs to one kind of input.
   private var optionsValid: Bool {
     if dockClick != nil && (kind != .up || button != 0) { return false }
-    if clipboard != nil && kind != .release { return false }
+    if (clipboard != nil || cursor != nil) && kind != .release { return false }
     guard let zoom else { return true }
     return kind == .move && abs(zoom) <= 16 && [1, 2, 4, 8].contains(phase)
   }

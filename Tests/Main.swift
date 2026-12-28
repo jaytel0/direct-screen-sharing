@@ -211,6 +211,7 @@ func pixels() throws {
     try clipboardTests()
     try shortcutTests()
     try pinchTests()
+    try cursorTests()
     try streamingTests()
     maintenanceTests()
     try tileTests()

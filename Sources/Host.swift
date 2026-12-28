@@ -25,6 +25,9 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
   private let roundTrip = FrameRate("Capture callback to decode reply")
   let captureQueue = DispatchQueue(label: "capture", qos: .userInteractive)
   private var packed: UnsafeMutableRawPointer?
+  private let cursorLock = NSLock()
+  private var cursor: CursorWatch?
+  private var stopped = false
   init(session: Session, control: Bool) {
     self.session = session
     controlEnabled = control
@@ -212,6 +215,31 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
     try session.sendFrame(packet)
     transmitRate.mark(size: packet.count, started: start)
   }
+  // The viewer asked to draw the pointer shape this Mac would show.
+  private func startCursor() {
+    guard let counter = CursorWatch.systemCounter else { return }
+    cursorLock.lock()
+    defer { cursorLock.unlock() }
+    guard cursor == nil, !stopped else { return }
+    let watch = CursorWatch(counter: counter) { [weak self] shape in
+      self?.sender.async { [weak self] in
+        guard let self else { return }
+        do { try self.session.sendCursor(shape) } catch {
+          self.mailbox.stop()
+          report(self.session, error.localizedDescription)
+        }
+      }
+    }
+    cursor = watch
+    watch.start()
+  }
+  private func stopCursor() {
+    cursorLock.lock()
+    defer { cursorLock.unlock() }
+    stopped = true
+    cursor?.stop()
+    cursor = nil
+  }
   private func acceptClipboard() {
     sender.async { [weak self] in
       guard let self else { return }
@@ -255,6 +283,7 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
         let m = try JSONDecoder().decode(Input.self, from: packet)
         guard m.valid else { throw Fault.invalid }
         if session.tileRate != nil, clipboard.enable(for: m) { acceptClipboard() }
+        if session.tileRate != nil, let version = m.cursor, version >= 1 { startCursor() }
         DispatchQueue.main.sync {
           guard Controller.shared.active === self.session, self.stream != nil, AXIsProcessTrusted(),
             CGDisplayIsActive(self.display) != 0
@@ -266,6 +295,7 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
   }
   func stop(keepDisplay: Bool = false) {
     mailbox.stop()
+    stopCursor()
     session.wire.stop()
     if display != 0 { control.release(CGDisplayBounds(display)) }
     stream?.stopCapture(completionHandler: nil)

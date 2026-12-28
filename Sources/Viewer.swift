@@ -19,6 +19,7 @@ final class Surface: NSView {
   var buttons = Set<Int>()
   var resuming = false
   var imageRect = CGRect.zero
+  private var remoteCursor: NSCursor?
   var lastSize = CGSize.zero
   override var acceptsFirstResponder: Bool { true }
   override var isOpaque: Bool { true }
@@ -43,12 +44,28 @@ final class Surface: NSView {
     let w = CGFloat(width) * scale
     let h = CGFloat(height) * scale
     imageRect = CGRect(x: (bounds.width - w) / 2, y: (bounds.height - h) / 2, width: w, height: h)
+    window?.invalidateCursorRects(for: self)
     if size != lastSize {
       Logger().notice(
         "Viewer backing \(Int(size.width), privacy:.public) × \(Int(size.height), privacy:.public)")
       lastSize = size
     }
     updateViewport()
+  }
+
+  override func resetCursorRects() {
+    if let remoteCursor { addCursorRect(imageRect, cursor: remoteCursor) }
+  }
+  private func show(_ shape: CursorShape) {
+    guard canControl, let cursor = shape.cursor else { return }
+    remoteCursor = cursor
+    window?.invalidateCursorRects(for: self)
+    guard let window, window.isKeyWindow, NSApp.isActive,
+      imageRect.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil)),
+      NSWindow.windowNumber(at: NSEvent.mouseLocation, belowWindowWithWindowNumber: 0)
+        == window.windowNumber
+    else { return }
+    cursor.set()
   }
 
   func updateViewport() {
@@ -67,7 +84,8 @@ final class Surface: NSView {
     guard let presenter, let session else { return }
     // Older hosts ignore the extra field and see an ordinary release.
     if session.tileRate != nil {
-      send(Input(kind: .release, clipboard: ClipboardPacket.version))
+      send(
+        Input(kind: .release, clipboard: ClipboardPacket.version, cursor: CursorShape.version))
     }
     let receiver = VideoReceiver(session: session, presenter: presenter, events: events)
     DispatchQueue.global(qos: .userInteractive).async { [weak self] in
@@ -82,6 +100,12 @@ final class Surface: NSView {
               Controller.shared.clipboard.begin()
               self.clipboardReady = true
               self.syncClipboard()
+            }
+          },
+          onCursor: { shape in
+            DispatchQueue.main.async { [weak self] in
+              guard let self, Controller.shared.active === session else { return }
+              self.show(shape)
             }
           }
         ) {
@@ -168,6 +192,8 @@ final class Surface: NSView {
       let button = scrolling ? 0 : e.buttonNumber
       guard imageRect.contains(p) || buttons.contains(button) else { return e }
       place(&m, at: p)
+      // These events stop here, so AppKit can miss a change of pointer.
+      if let remoteCursor, NSCursor.current !== remoteCursor { remoteCursor.set() }
       m.button = UInt32(clamping: button)
       if scrolling {
         m.readScroll(e)
