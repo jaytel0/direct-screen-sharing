@@ -17,6 +17,8 @@ final class Surface: NSView {
   }()
   var dockClick = DockClick()
   var buttons = Set<Int>()
+  var appKitKeys = ShortcutKeys()
+  var menuDepth = 0
   var resuming = false
   var imageRect = CGRect.zero
   private var remoteCursor: NSCursor?
@@ -134,6 +136,7 @@ final class Surface: NSView {
               if !self.resuming && state?.background != true && settings?.isKeyWindow != true {
                 NSApp.activate(ignoringOtherApps: true)
               }
+              Controller.shared.viewer?.refreshKeyboard()
               Controller.shared.viewerMode.restore()
               Controller.shared.restoreViewerMode()
             }
@@ -144,6 +147,14 @@ final class Surface: NSView {
   }
 
   override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+  // The event tap runs on the main run loop. Never read the pasteboard or
+  // wait on the network in its callback. Use the same ordered input lane.
+  func sendShortcut(_ input: Input) {
+    guard canControl else { return }
+    dockClick.observe(input)
+    lane.send(input)
+  }
+
   func send(_ input: Input) {
     guard canControl else { return }
     var m = input
@@ -155,9 +166,20 @@ final class Surface: NSView {
     if [.keyDown, .flags, .down].contains(m.kind) { syncClipboard() }
     lane.send(m)
   }
+  var hasKeyboard: Bool {
+    guard let win = window else { return false }
+    let app = Controller.shared
+    return ShortcutFocus(
+      control: canControl && app.active === session,
+      activeApp: NSApp.isActive, keyWindow: win.isKeyWindow, activeSpace: win.isOnActiveSpace,
+      visible: win.isVisible && !win.isMiniaturized && win.occlusionState.contains(.visible),
+      blocked: app.waiting || app.sleeping || app.hiddenViewer || win.attachedSheet != nil
+        || NSApp.modalWindow != nil || menuDepth > 0
+    ).acceptsInput
+  }
   // Read the clipboard only while the other Mac's desktop has the keyboard.
   func syncClipboard() {
-    guard canControl, clipboardReady, window?.isKeyWindow == true,
+    guard clipboardReady, hasKeyboard,
       let next = Controller.shared.clipboard.next()
     else { return }
     lane.send(next.content) {
@@ -169,20 +191,33 @@ final class Surface: NSView {
     m.y = min(1, max(0, 1 - (p.y - imageRect.minY) / imageRect.height))
   }
   func input(_ e: NSEvent) -> NSEvent? {
-    guard canControl, e.window == window else { return e }
+    guard canControl, let window else { return e }
+    let keyboard = e.type == .keyDown || e.type == .keyUp || e.type == .flagsChanged
+    // Key equivalents may arrive without a window. Never claim a key from
+    // Settings, a local dialog or another app.
+    guard e.window == window || (keyboard && e.window == nil) else { return e }
     var m = Input(kind: .move)
     switch e.type {
     case .keyDown, .keyUp, .flagsChanged:
-      guard window?.isKeyWindow == true else { return e }
-      if Appearance.isSettingsShortcut(e) { return e }
-      if e.modifierFlags.contains(.command)
-        && ([12, 13].contains(e.keyCode) || (e.keyCode == 3 && e.modifierFlags.contains(.control)))
-      {
-        return e
-      }
+      guard hasKeyboard else { return e }
       m.kind = e.type == .flagsChanged ? .flags : (e.type == .keyDown ? .keyDown : .keyUp)
       m.key = e.keyCode
       if e.type == .keyDown { m.repeated = e.isARepeat }
+      if m.kind != .flags {
+        let flags = CGEventFlags(rawValue: UInt64(e.modifierFlags.rawValue))
+        guard
+          appKitKeys.claim(
+            m.kind, key: m.key, repeated: m.repeated,
+            start: !Appearance.isSettingsShortcut(e)
+              && ShortcutRoute.route(
+                key: m.key, flags: flags, enabled: Controller.shared.forwardShortcuts) != .local
+          )
+        else {
+          // Drop a repeat that began on another desktop. Unclaimed presses
+          // and their releases belong to the local app.
+          return m.repeated ? nil : e
+        }
+      }
     case .mouseMoved, .leftMouseDown, .leftMouseUp, .leftMouseDragged, .rightMouseDown,
       .rightMouseUp, .rightMouseDragged, .otherMouseDown, .otherMouseUp, .otherMouseDragged,
       .scrollWheel:
@@ -202,7 +237,11 @@ final class Surface: NSView {
         m.dy = e.deltaY
         switch e.type {
         case .leftMouseDown, .rightMouseDown, .otherMouseDown:
-          window?.makeKeyAndOrderFront(nil)
+          // The monitor consumes this click before AppKit can activate
+          // a windowed viewer that was behind another application.
+          if !NSApp.isActive { NSApp.activate(ignoringOtherApps: true) }
+          window.makeKeyAndOrderFront(nil)
+          window.makeFirstResponder(self)
           buttons.insert(button)
           m.kind = .down
           m.clicks = min(32, e.clickCount)
@@ -235,13 +274,12 @@ final class Viewer: NSObject, NSWindowDelegate {
   private var lastReport: TimeInterval = 0
   let win: NSWindow
   let surface = Surface(frame: NSRect(x: 0, y: 0, width: 960, height: 540))
-  private lazy var shortcuts = ScreenshotTap(
-    active: { [weak self] in self?.hasKeyboard ?? false },
-    forward: { [weak self] in self?.surface.send($0) })
-  // A full-screen window can stay key while another Space is showing.
-  private var hasKeyboard: Bool {
-    surface.canControl && NSApp.isActive && win.isKeyWindow && win.isOnActiveSpace
-  }
+  private var hadKeyboard = false
+  private lazy var shortcuts = ShortcutTap(
+    active: { [weak self] in
+      Controller.shared.forwardShortcuts && self?.surface.hasKeyboard == true
+    },
+    forward: { [weak self] in self?.surface.sendShortcut($0) })
   init(_ session: Session, control: Bool, reusing window: NSWindow? = nil) throws {
     win =
       window
@@ -277,20 +315,50 @@ final class Viewer: NSObject, NSWindowDelegate {
       guard let self else { return e }
       return self.surface.input(e)
     }
+    let center = NotificationCenter.default
+    center.addObserver(
+      self, selector: #selector(menuOpened), name: NSMenu.didBeginTrackingNotification, object: nil)
+    center.addObserver(
+      self, selector: #selector(menuClosed), name: NSMenu.didEndTrackingNotification, object: nil)
     surface.start()
     // A window kept through a reconnect can already have the keyboard.
-    if win.isKeyWindow { takeShortcuts() }
+    refreshKeyboard()
   }
-  private func takeShortcuts() { if surface.canControl { shortcuts.start() } }
-  func windowDidBecomeKey(_ note: Notification) {
-    surface.syncClipboard()
-    takeShortcuts()
+
+  @objc private func menuOpened() {
+    surface.menuDepth += 1
+    resignKeyboard()
   }
-  func windowDidResignKey(_ note: Notification) {
+  @objc private func menuClosed() {
+    surface.menuDepth = max(0, surface.menuDepth - 1)
+    refreshKeyboard()
+  }
+
+  // A Space switch or a permission change need not change the key window.
+  // The controller also refreshes this from its existing session timer.
+  func refreshKeyboard() {
+    guard surface.hasKeyboard else {
+      resignKeyboard()
+      return
+    }
+    if !hadKeyboard {
+      hadKeyboard = true
+      win.makeFirstResponder(surface)
+      surface.syncClipboard()
+    }
+    shortcuts.refresh()
+  }
+  func resignKeyboard() {
     shortcuts.stop()
+    guard hadKeyboard || !surface.buttons.isEmpty else { return }
+    hadKeyboard = false
+    surface.appKitKeys.reset()
     surface.buttons.removeAll()
     surface.send(Input(kind: .release))
   }
+  func windowDidBecomeKey(_ note: Notification) { refreshKeyboard() }
+  func windowDidResignKey(_ note: Notification) { resignKeyboard() }
+  func windowDidChangeOcclusionState(_ note: Notification) { refreshKeyboard() }
   func windowWillEnterFullScreen(_ note: Notification) { changingMode = true }
   func windowWillExitFullScreen(_ note: Notification) { changingMode = true }
   func windowDidFailToEnterFullScreen(_ window: NSWindow) { changingMode = false }
@@ -302,6 +370,7 @@ final class Viewer: NSObject, NSWindowDelegate {
     let app = Controller.shared
     guard app.viewer === self, !app.hiddenViewer, win.isVisible else { return }
     app.viewerMode.completed(fullscreen: fullscreen)
+    refreshKeyboard()
   }
   func windowDidMiniaturize(_ note: Notification) { surface.presenter?.resize(nil) }
   func windowDidDeminiaturize(_ note: Notification) { surface.updateViewport() }
@@ -318,6 +387,7 @@ final class Viewer: NSObject, NSWindowDelegate {
     }
   }
   func stop(keepingWindow: Bool = false) {
+    NotificationCenter.default.removeObserver(self)
     shortcuts.stop()
     if let monitor { NSEvent.removeMonitor(monitor) }
     win.delegate = nil

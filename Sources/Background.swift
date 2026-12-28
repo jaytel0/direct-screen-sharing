@@ -79,8 +79,14 @@ extension Controller: NSMenuDelegate {
       add(recovery.paused ? "Resume" : "Pause", #selector(togglePause))
       add("Forget Mac…", #selector(forget))
     }
-    if role == .main, pairing?.control == true, !AXIsProcessTrusted() {
-      add("Allow Screenshot Shortcuts…", #selector(allowShortcuts))
+    if role == .main, pairing?.control == true {
+      add("Forward App Shortcuts", #selector(toggleShortcuts))
+      menu.items.last?.state = forwardShortcuts ? .on : .off
+      menu.items.last?.toolTip =
+        "Send app shortcuts to the Secondary Mac while the remote desktop has keyboard focus."
+      if forwardShortcuts && !AXIsProcessTrusted() {
+        add("Allow Global Shortcuts…", #selector(allowShortcuts))
+      }
     }
     menu.addItem(.separator())
     add("Settings…", #selector(showSettings))
@@ -101,10 +107,18 @@ extension Controller: NSMenuDelegate {
       add("Quit Direct Screen Sharing", #selector(quit))
     }
   }
-  // The Main Mac needs Accessibility only to pass screenshot shortcuts to the
-  // other Mac. Ask only when the user chooses this.
+  @objc func toggleShortcuts() { forwardShortcuts.toggle() }
+
+  // Ordinary key equivalents such as Command-Q work without Accessibility.
+  // Ask only on request, when the user wants global hotkeys as well.
   @objc func allowShortcuts() {
+    guard !AXIsProcessTrusted() else { return }
     _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+    if let settings = URL(
+      string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+    {
+      NSWorkspace.shared.open(settings)
+    }
   }
   @objc func quit() { NSApp.terminate(nil) }
   @objc func loginSettings() { SMAppService.openSystemSettingsLoginItems() }

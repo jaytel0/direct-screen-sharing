@@ -167,9 +167,39 @@ final class InputDelivery {
   }
 }
 
+// If a shortcut changes Spaces, the viewer may never get the physical
+// modifier-up event. Release only modifiers we actually posted on this Mac.
+struct HeldModifiers {
+  private static let flags: [UInt16: CGEventFlags] = [
+    54: .maskCommand, 55: .maskCommand, 56: .maskShift, 60: .maskShift,
+    58: .maskAlternate, 61: .maskAlternate, 59: .maskControl, 62: .maskControl,
+    63: .maskSecondaryFn,
+  ]
+  private var held: [UInt16] = []
+
+  mutating func observe(_ input: Input) {
+    guard input.kind == .flags, let flag = Self.flags[input.key] else { return }
+    if CGEventFlags(rawValue: input.flags).contains(flag) {
+      if !held.contains(input.key) { held.append(input.key) }
+    } else {
+      held.removeAll { Self.flags[$0] == flag }
+    }
+  }
+
+  mutating func release() -> [Input] {
+    var events: [Input] = []
+    while let key = held.popLast() {
+      let remaining = held.reduce(CGEventFlags()) { $0.union(Self.flags[$1] ?? []) }
+      events.append(Input(kind: .flags, key: key, flags: remaining.rawValue))
+    }
+    return events
+  }
+}
+
 final class Control {
   var keys = Set<UInt16>(), buttons = [UInt32: Input]()
   private var pinch: Input?
+  private var modifiers = HeldModifiers()
   var dockClick = DockClick()
   func apply(_ message: Input, to bounds: CGRect) {
     if message.kind == .release {
@@ -181,6 +211,7 @@ final class Control {
     switch message.kind {
     case .keyDown: keys.insert(message.key)
     case .keyUp: keys.remove(message.key)
+    case .flags: modifiers.observe(message)
     case .down, .drag: buttons[message.button] = message
     case .up: buttons.removeValue(forKey: message.button)
     case .move where message.zoom != nil: pinch = message.phase <= 2 ? message : nil
@@ -201,6 +232,9 @@ final class Control {
       m.zoom = 0
       m.phase = 4
       m.event(in: bounds)?.post(tap: .cghidEventTap)
+    }
+    for release in modifiers.release() {
+      release.event(in: bounds)?.post(tap: .cghidEventTap)
     }
     pinch = nil
     keys.removeAll()

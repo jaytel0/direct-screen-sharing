@@ -25,13 +25,23 @@ Both Macs open the app at login and reconnect automatically. If the cable discon
 
 | To | How |
 | --- | --- |
-| Hide the window and keep sharing | Press **Command-W**. Reopen it from the Dock or menu bar. |
+| Hide the window and keep sharing | Choose **Window → Close** on the Main Mac. Reopen the viewer from the Dock or menu bar. |
 | Stop sharing temporarily | Choose **Pause** in the menu bar, then **Resume** when ready. |
-| Quit and keep the pairing | Press **Command-Q**. Reopen the app to reconnect. |
+| Quit and keep the pairing | Choose **Quit Direct Screen Sharing** from its menu on the Main Mac. Reopen the app to reconnect. |
 | Stop launching at login | Turn off **Open at Login** in the menu bar. |
 | Pair with a different Mac | Choose **Forget Mac** on both Macs first. |
 
-## Copy, paste, zoom and take screenshots
+## Keyboard shortcuts
+
+Click inside the remote desktop to give it keyboard focus. With **Forward App Shortcuts** on (the default), **Command-Q** quits the active app on the Secondary Mac and **Command-W** closes its window or tab. Switch to a local app or another desktop and shortcuts work on the Main Mac again. View-only sessions never forward input.
+
+For global shortcuts such as search and screen capture, choose **Allow Global Shortcuts…** from the Main Mac’s Direct Screen Sharing menu bar or Dock menu. In **System Settings → Privacy & Security**, enable Direct Screen Sharing under **Accessibility** (called **Device Control and Data Access** on newer systems). The menu item disappears once access is granted. Ordinary app shortcuts such as **Command-Q** work without this permission.
+
+The Secondary Mac uses its own shortcut assignments. For example, if you use Raycast and CleanShot on both Macs, set the same keys in each copy. **Command-Space** then opens search and **Shift-Command-4** starts an area capture on the focused Mac. Select the thumbnail’s pencil to edit the screenshot there.
+
+**Command-Tab**, **Control-Arrow**, **Control-Command-F** and **Command-Comma** stay on the Main Mac for switching apps, changing Spaces, toggling full screen and opening Direct Screen Sharing settings. To keep global shortcuts and **Command-Q** and **Command-W** local, turn off **Forward App Shortcuts** in the Main Mac’s menu bar or Dock menu. Ordinary typing and in-app editing shortcuts still go to the remote window.
+
+## Copy, paste and zoom
 
 Copy text or an image on the Main Mac, switch to the other Mac and paste. The copy is sent when you switch, so nothing leaves the Main Mac while you work there. If macOS asks whether Direct Screen Sharing can paste from other apps, allow it on the Main Mac.
 
@@ -40,8 +50,6 @@ Only plain text and images are sent, up to 128 MB. Formatting, files and anythin
 Pinch on a trackpad to zoom in the other Mac’s apps. This also needs the new version on both Macs.
 
 The pointer changes shape with whatever is under it on the other Mac, such as a text field or a link. This needs the new version on both Macs and control turned on.
-
-Screenshot shortcuts can follow the desktop you’re looking at. On the Main Mac, choose **Allow Screenshot Shortcuts…** in the menu bar and turn on Direct Screen Sharing under **Accessibility**. While the other Mac’s desktop is in front, **Command-Shift** with **3**, **4**, **5**, **6** or **7** goes to its screenshot app. Adding **Control** works too. On your own desktop, the shortcuts work as before.
 
 ## Dock and menu bar
 
@@ -79,7 +87,7 @@ The Main Mac selects a display when it connects. With both Macs updated, the Sec
 
 A 60 Hz display can show at most 60 distinct images per second. Frame rate also depends on the source app, both Macs and how much changes between frames. Still desktops can stop sending images entirely. All transmitted changes preserve the original pixel values.
 
-Other system shortcuts stay local. Audio, copying from the Secondary Mac to the Main Mac, file transfer, other multi-touch gestures, and control before login aren’t supported.
+macOS can reserve some system shortcuts for the Main Mac. Audio, copying from the Secondary Mac to the Main Mac, file transfer, other multi-touch gestures, and control before login aren’t supported.
 
 ## Build from source
 
