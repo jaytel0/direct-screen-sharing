@@ -261,10 +261,26 @@ final class Session {
     try send(Data([Self.dockReturn, UInt8(id >> 8), UInt8(truncatingIfNeeded: id)]))
   }
 
-  func receiveFrame(onDockReturn: (UInt16) -> Void) throws -> Data {
+  // The answer to a viewer that offered clipboard packets. Never send it first.
+  // An older viewer would reject the record.
+  private static let clipboardReady = Data([0x43, 1])
+  func sendClipboardReady() throws {
+    guard tileRate != nil else { throw Fault.invalid }
+    try send(Self.clipboardReady)
+  }
+
+  func receiveFrame(onDockReturn: (UInt16) -> Void, onClipboardReady: () -> Void = {}) throws
+    -> Data
+  {
     var packet = try receive(limit: Self.chunkBytes)
-    while packet.count == 3 && packet.first == Self.dockReturn {
-      onDockReturn(UInt16(packet[1]) << 8 | UInt16(packet[2]))
+    while packet.count < DSSHeaderBytes {
+      if packet.count == 3 && packet.first == Self.dockReturn {
+        onDockReturn(UInt16(packet[1]) << 8 | UInt16(packet[2]))
+      } else if packet == Self.clipboardReady {
+        onClipboardReady()
+      } else {
+        throw Fault.invalid
+      }
       packet = try receive(limit: Self.chunkBytes)
     }
     if packet.count == Self.chunkBytes {

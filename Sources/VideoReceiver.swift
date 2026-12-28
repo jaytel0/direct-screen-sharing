@@ -13,7 +13,10 @@ final class VideoReceiver {
     self.events = events
   }
 
-  func receive(onDockReturn: (UInt16) -> Void, firstImage: @escaping () -> Void) throws {
+  func receive(
+    onDockReturn: (UInt16) -> Void, onClipboardReady: () -> Void,
+    firstImage: @escaping () -> Void
+  ) throws {
     let buffers = try presenter.makeBuffers()
     defer { withExtendedLifetime(buffers) {} }
     let slots = buffers.map { $0.pixels }
@@ -28,7 +31,7 @@ final class VideoReceiver {
         let packet =
           try tiles == nil
           ? session.receive(limit: frameBytes + bands * 4)
-          : session.receiveFrame(onDockReturn: onDockReturn)
+          : session.receiveFrame(onDockReturn: onDockReturn, onClipboardReady: onClipboardReady)
         let start = FrameRate.time
         let slot = try DisplayBuffer.next(in: buffers, excluding: previous)
         let buffer = buffers[slot]

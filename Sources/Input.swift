@@ -16,6 +16,11 @@ struct Input: Codable {
   // Only a viewer that understands Dock returns attaches this to a left
   // mouse-up. Older hosts ignore unknown JSON fields.
   var dockClick: UInt16?
+  // The first release of a session says the viewer can send clipboard packets.
+  var clipboard: UInt8?
+  // A trackpad pinch, using phase above. Sent as a move, so an older host only
+  // sees the pointer stay where it is.
+  var zoom: Double?
   mutating func readScroll(_ event: NSEvent) {
     kind = .scroll
     let scale = event.hasPreciseScrollingDeltas ? 1.0 : 12.0
@@ -26,11 +31,44 @@ struct Input: Codable {
     phase = event.cgEvent?.getIntegerValueField(.scrollWheelEventScrollPhase) ?? 0
     momentum = event.cgEvent?.getIntegerValueField(.scrollWheelEventMomentumPhase) ?? 0
   }
+  // Returns false for a pinch event that carries no change.
+  mutating func readPinch(_ event: NSEvent) -> Bool {
+    switch event.phase {
+    case .began: phase = 1
+    case .changed, .stationary: phase = 2
+    case .ended: phase = 4
+    case .cancelled: phase = 8
+    default: return false
+    }
+    kind = .move
+    zoom = event.magnification
+    return true
+  }
+  // Each optional field belongs to one kind of input.
+  private var optionsValid: Bool {
+    if dockClick != nil && (kind != .up || button != 0) { return false }
+    if clipboard != nil && kind != .release { return false }
+    guard let zoom else { return true }
+    return kind == .move && abs(zoom) <= 16 && [1, 2, 4, 8].contains(phase)
+  }
   var valid: Bool {
-    (dockClick == nil || (kind == .up && button == 0))
+    optionsValid
       && (0...1).contains(x) && (0...1).contains(y) && abs(dx) <= 65536 && abs(dy) <= 65536
       && button <= 31 && (0...32).contains(clicks) && key <= 255 && (0...255).contains(phase)
       && (0...255).contains(momentum)
+  }
+  // macOS has no public way to create a pinch. These are the undocumented
+  // gesture type and the fields for its kind (8 is zoom), amount and phase.
+  private func pinch(_ amount: Double) -> CGEvent? {
+    guard let event = CGEvent(source: nil), let gesture = CGEventType(rawValue: 29),
+      let kindField = CGEventField(rawValue: 110), let amountField = CGEventField(rawValue: 113),
+      let phaseField = CGEventField(rawValue: 132)
+    else { return nil }
+    event.type = gesture
+    event.setIntegerValueField(kindField, value: 8)
+    event.setDoubleValueField(amountField, value: amount)
+    event.setIntegerValueField(phaseField, value: phase)
+    return event
   }
   func event(in bounds: CGRect) -> CGEvent? {
     guard valid else { return nil }
@@ -54,6 +92,9 @@ struct Input: Codable {
       cg?.setIntegerValueField(.scrollWheelEventMomentumPhase, value: momentum)
       cg?.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1, value: dy / 10)
       cg?.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis2, value: dx / 10)
+    case .move where zoom != nil:
+      cg = pinch(zoom ?? 0)
+      cg?.location = location
     default:
       let type: CGEventType
       let index = min(Int(button), 2)
@@ -105,6 +146,7 @@ struct DockClick {
 
 final class Control {
   var keys = Set<UInt16>(), buttons = [UInt32: Input]()
+  private var pinch: Input?
   var dockClick = DockClick()
   func apply(_ message: Input, to bounds: CGRect) {
     if message.kind == .release {
@@ -118,6 +160,7 @@ final class Control {
     case .keyUp: keys.remove(message.key)
     case .down, .drag: buttons[message.button] = message
     case .up: buttons.removeValue(forKey: message.button)
+    case .move where message.zoom != nil: pinch = message.phase <= 2 ? message : nil
     default: break
     }
     event.post(tap: .cghidEventTap)
@@ -130,6 +173,13 @@ final class Control {
       m.flags = 0
       m.event(in: bounds)?.post(tap: .cghidEventTap)
     }
+    // Don't leave an app waiting for the end of an interrupted pinch.
+    if var m = pinch {
+      m.zoom = 0
+      m.phase = 4
+      m.event(in: bounds)?.post(tap: .cghidEventTap)
+    }
+    pinch = nil
     keys.removeAll()
     buttons.removeAll()
   }

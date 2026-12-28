@@ -212,10 +212,20 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
     try session.sendFrame(packet)
     transmitRate.mark(size: packet.count, started: start)
   }
+  private func acceptClipboard() {
+    sender.async { [weak self] in
+      guard let self else { return }
+      do { try self.session.sendClipboardReady() } catch {
+        self.mailbox.stop()
+        report(self.session, error.localizedDescription)
+      }
+    }
+  }
   func inputs() {
+    var clipboard = ClipboardInbox()
     do {
       while true {
-        let packet = try session.receive(limit: 2048)
+        let packet = try session.receive(limit: clipboard.packetLimit)
         if session.tileRate != nil, packet == Session.decoded {
           let now = FrameRate.time
           let ack = try mailbox.acknowledge(at: now)
@@ -231,8 +241,20 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
           continue
         }
         guard controlEnabled else { continue }
+        if clipboard.owns(packet) {
+          // Finish writing before reading the next input, which may be a paste.
+          if let content = try clipboard.receive(packet) {
+            DispatchQueue.main.sync {
+              guard Controller.shared.active === self.session else { return }
+              content.write(to: .general)
+            }
+          }
+          continue
+        }
+        guard packet.count <= ClipboardInbox.inputLimit else { throw Fault.invalid }
         let m = try JSONDecoder().decode(Input.self, from: packet)
         guard m.valid else { throw Fault.invalid }
+        if session.tileRate != nil, clipboard.enable(for: m) { acceptClipboard() }
         DispatchQueue.main.sync {
           guard Controller.shared.active === self.session, self.stream != nil, AXIsProcessTrusted(),
             CGDisplayIsActive(self.display) != 0

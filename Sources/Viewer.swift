@@ -8,6 +8,13 @@ final class Surface: NSView {
   let events = DispatchQueue(label: "input", qos: .userInteractive)
   var session: Session!
   var canControl = false
+  private var clipboardReady = false
+  private lazy var lane: InputLane = {
+    let active = session!
+    return InputLane(
+      queue: events, write: { try active.send($0) },
+      failed: { report(active, $0.localizedDescription) })
+  }()
   var dockClick = DockClick()
   var buttons = Set<Int>()
   var resuming = false
@@ -58,12 +65,26 @@ final class Surface: NSView {
 
   func start() {
     guard let presenter, let session else { return }
+    // Older hosts ignore the extra field and see an ordinary release.
+    if session.tileRate != nil {
+      send(Input(kind: .release, clipboard: ClipboardPacket.version))
+    }
     let receiver = VideoReceiver(session: session, presenter: presenter, events: events)
     DispatchQueue.global(qos: .userInteractive).async { [weak self] in
       do {
-        try receiver.receive(onDockReturn: { id in
-          DispatchQueue.main.async { Controller.shared.handleDockReturn(id, from: session) }
-        }) {
+        try receiver.receive(
+          onDockReturn: { id in
+            DispatchQueue.main.async { Controller.shared.handleDockReturn(id, from: session) }
+          },
+          onClipboardReady: {
+            DispatchQueue.main.async { [weak self] in
+              guard let self, Controller.shared.active === session else { return }
+              Controller.shared.clipboard.begin()
+              self.clipboardReady = true
+              self.syncClipboard()
+            }
+          }
+        ) {
           Logger().notice("First 5K frame decoded")
           DispatchQueue.main.async { [weak self] in
             guard let self, Controller.shared.active === session else { return }
@@ -101,17 +122,27 @@ final class Surface: NSView {
   override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
   func send(_ input: Input) {
     guard canControl else { return }
-    let active = session!
     var m = input
-    if m.kind == .up, m.button == 0, active.tileRate != nil {
+    if m.kind == .up, m.button == 0, session.tileRate != nil {
       m.dockClick = UInt16.random(in: .min ... .max)
     }
     dockClick.observe(m)
-    events.async { [m] in
-      do { try active.send(JSONEncoder().encode(m)) } catch {
-        report(active, error.localizedDescription)
-      }
+    // Catch a copy made while this window was already in front.
+    if [.keyDown, .flags, .down].contains(m.kind) { syncClipboard() }
+    lane.send(m)
+  }
+  // Read the clipboard only while the other Mac's desktop has the keyboard.
+  func syncClipboard() {
+    guard canControl, clipboardReady, window?.isKeyWindow == true,
+      let next = Controller.shared.clipboard.next()
+    else { return }
+    lane.send(next.content) {
+      DispatchQueue.main.async { Controller.shared.clipboard.sent(next.change) }
     }
+  }
+  private func place(_ m: inout Input, at p: CGPoint) {
+    m.x = min(1, max(0, (p.x - imageRect.minX) / imageRect.width))
+    m.y = min(1, max(0, 1 - (p.y - imageRect.minY) / imageRect.height))
   }
   func input(_ e: NSEvent) -> NSEvent? {
     guard canControl, e.window == window else { return e }
@@ -136,8 +167,7 @@ final class Surface: NSView {
       let scrolling = e.type == .scrollWheel
       let button = scrolling ? 0 : e.buttonNumber
       guard imageRect.contains(p) || buttons.contains(button) else { return e }
-      m.x = min(1, max(0, (p.x - imageRect.minX) / imageRect.width))
-      m.y = min(1, max(0, 1 - (p.y - imageRect.minY) / imageRect.height))
+      place(&m, at: p)
       m.button = UInt32(clamping: button)
       if scrolling {
         m.readScroll(e)
@@ -158,6 +188,10 @@ final class Surface: NSView {
         default: break
         }
       }
+    case .magnify:
+      let p = convert(e.locationInWindow, from: nil)
+      guard imageRect.contains(p), m.readPinch(e) else { return e }
+      place(&m, at: p)
     default: return e
     }
     m.flags = UInt64(e.modifierFlags.rawValue)
@@ -175,6 +209,13 @@ final class Viewer: NSObject, NSWindowDelegate {
   private var lastReport: TimeInterval = 0
   let win: NSWindow
   let surface = Surface(frame: NSRect(x: 0, y: 0, width: 960, height: 540))
+  private lazy var shortcuts = ScreenshotTap(
+    active: { [weak self] in self?.hasKeyboard ?? false },
+    forward: { [weak self] in self?.surface.send($0) })
+  // A full-screen window can stay key while another Space is showing.
+  private var hasKeyboard: Bool {
+    surface.canControl && NSApp.isActive && win.isKeyWindow && win.isOnActiveSpace
+  }
   init(_ session: Session, control: Bool, reusing window: NSWindow? = nil) throws {
     win =
       window
@@ -200,8 +241,16 @@ final class Viewer: NSObject, NSWindowDelegate {
       return self.surface.input(e)
     }
     surface.start()
+    // A window kept through a reconnect can already have the keyboard.
+    if win.isKeyWindow { takeShortcuts() }
+  }
+  private func takeShortcuts() { if surface.canControl { shortcuts.start() } }
+  func windowDidBecomeKey(_ note: Notification) {
+    surface.syncClipboard()
+    takeShortcuts()
   }
   func windowDidResignKey(_ note: Notification) {
+    shortcuts.stop()
     surface.buttons.removeAll()
     surface.send(Input(kind: .release))
   }
@@ -232,6 +281,7 @@ final class Viewer: NSObject, NSWindowDelegate {
     }
   }
   func stop(keepingWindow: Bool = false) {
+    shortcuts.stop()
     if let monitor { NSEvent.removeMonitor(monitor) }
     win.delegate = nil
     surface.presenter?.stop()

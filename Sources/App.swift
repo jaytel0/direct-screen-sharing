@@ -57,6 +57,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     defer: false)
   let stack = NSStackView()
   let discovery = Discovery()
+  let clipboard = ClipboardSource()
   var role = UserDefaults.standard.string(forKey: "role").flatMap(Role.init(rawValue:))
   var choosing = false
   var viewOnly = UserDefaults.standard.bool(forKey: "viewOnly") {

@@ -79,6 +79,9 @@ extension Controller: NSMenuDelegate {
       add(recovery.paused ? "Resume" : "Pause", #selector(togglePause))
       add("Forget Mac…", #selector(forget))
     }
+    if role == .main, pairing?.control == true, !AXIsProcessTrusted() {
+      add("Allow Screenshot Shortcuts…", #selector(allowShortcuts))
+    }
     menu.addItem(.separator())
     add("Settings…", #selector(showSettings))
     let status = SMAppService.mainApp.status
@@ -97,6 +100,11 @@ extension Controller: NSMenuDelegate {
       menu.addItem(.separator())
       add("Quit Direct Screen Sharing", #selector(quit))
     }
+  }
+  // The Main Mac needs Accessibility only to pass screenshot shortcuts to the
+  // other Mac. Ask only when the user chooses this.
+  @objc func allowShortcuts() {
+    _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
   }
   @objc func quit() { NSApp.terminate(nil) }
   @objc func loginSettings() { SMAppService.openSystemSettingsLoginItems() }
