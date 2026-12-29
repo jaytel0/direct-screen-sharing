@@ -37,10 +37,16 @@ import Sparkle
   }
 
   func addItems(to menu: NSMenu) {
-    menu.addItem(withTitle: "Check for Updates…", action: #selector(check), keyEquivalent: "")
-      .target = self
-    menu.addItem(withTitle: "Automatically Update", action: #selector(toggle), keyEquivalent: "")
-      .target = self
+    menu.addItem(
+      withTitle: String(localized: "Check for Updates…"), action: #selector(check),
+      keyEquivalent: ""
+    )
+    .target = self
+    menu.addItem(
+      withTitle: String(localized: "Automatically Update"), action: #selector(toggle),
+      keyEquivalent: ""
+    )
+    .target = self
   }
 
   private var automatic: Bool {
@@ -52,7 +58,10 @@ import Sparkle
       item.state = automatic ? .on : .off
       return pending == nil
     }
-    item.title = pending == nil ? "Check for Updates…" : "Restart to Update"
+    item.title =
+      pending == nil
+      ? String(localized: "Check for Updates…")
+      : String(localized: "Restart to Update")
     return pending != nil || updater.canCheckForUpdates
   }
 

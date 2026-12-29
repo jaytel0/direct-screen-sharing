@@ -41,6 +41,10 @@ Choose **Settings…** from the app menu, the menu bar icon, or the Dock icon’
 
 Click any icon to keep it fixed, including **Studio Display**. Turn **Match paired Mac** back on to resume automatic matching. Each Mac remembers its own choice. The icon in Finder stays the same.
 
+## App language
+
+Direct Screen Sharing follows the Mac’s language. To use English or Simplified Chinese just for this app, open **System Settings → General → Language & Region → Applications**. Add Direct Screen Sharing, choose the language, then reopen the app. Each Mac has its own setting.
+
 ## Troubleshooting
 
 **The other Mac doesn’t appear.** Open the app on both Macs. In **System Settings → Network → Thunderbolt Bridge**, wait for an IPv4 address. Check the firewall and Local Network access. Sign in on both Macs and unlock both login Keychains.
@@ -80,6 +84,8 @@ open build
 ```
 
 The first build downloads a pinned, checksum-verified copy of [Sparkle](https://sparkle-project.org/). Local builds use ad hoc signing with automatic updates disabled. Run `make test-update` to test installation on a disposable app.
+
+Rebuilding an ad hoc copy can change its code signature. If macOS asks for a permission again, check which copy is running and follow the [permission steps above](#troubleshooting).
 
 ### Measure performance
 

@@ -19,9 +19,13 @@ build/Virtual.o: Sources/Virtual.m Sources/Virtual.h Sources/Tiles.h Makefile
 	@mkdir -p build
 	clang -target arm64-apple-macos14.0 -O2 -fobjc-arc -c $< -o $@
 
-build/app.stamp: build/Tiles.o build/Virtual.o build/sparkle/.verified Sources/* Info.plist Makefile Icon.swift Scripts/sign.sh $(DOCK_ICONS)
+build/app.stamp: build/Tiles.o build/Virtual.o build/sparkle/.verified Sources/* Resources/*.lproj/*.strings Info.plist Makefile Icon.swift Scripts/sign.sh $(DOCK_ICONS)
 	@mkdir -p "$(APP)/Contents/MacOS" "$(APP)/Contents/Resources"
 	swiftc -target arm64-apple-macos14.0 -swift-version 5 -whole-module-optimization -O -import-objc-header Sources/Virtual.h Sources/*.swift build/Virtual.o build/Tiles.o $(SPARKLE) -o "$(APP)/Contents/MacOS/DirectScreenSharing"
+	@set -e; for lang in Resources/*.lproj; do \
+		mkdir -p "$(APP)/Contents/$$lang"; \
+		cp "$$lang/Localizable.strings" "$$lang/InfoPlist.strings" "$(APP)/Contents/$$lang/"; \
+	done
 	cp Info.plist "$(APP)/Contents/"
 	swift Icon.swift
 	iconutil -c icns build/App.iconset -o "$(APP)/Contents/Resources/App.icns"

@@ -148,6 +148,7 @@ func pixels() throws {
 @main struct Tests {
   @MainActor static func main() throws {
     try appearanceTests()
+    try localizationTests()
     try testBridgeSelection()
     signal(SIGPIPE, SIG_IGN)
     precondition(

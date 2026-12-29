@@ -187,7 +187,10 @@ final class Viewer: NSObject, NSWindowDelegate {
     surface.resuming = window != nil
     surface.session = session
     surface.canControl = control
-    win.title = control ? "Direct Screen Sharing" : "Direct Screen Sharing — View Only"
+    win.title =
+      control
+      ? "Direct Screen Sharing"
+      : String(localized: "Direct Screen Sharing — View Only")
     win.collectionBehavior = .fullScreenPrimary
     win.contentView = surface
     win.contentAspectRatio = NSSize(width: 16, height: 9)
