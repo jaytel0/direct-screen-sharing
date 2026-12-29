@@ -2,10 +2,14 @@ import AppKit
 
 enum Role: String, Codable {
   case main, secondary
-  var title: String { self == .main ? "Main Mac" : "Secondary Mac" }
+  var title: String {
+    self == .main
+      ? String(localized: "Main Mac") : String(localized: "Secondary Mac")
+  }
   var explanation: String {
     self == .main
-      ? "I’ll use this Mac to control the other one." : "I’ll control this Mac from my main Mac."
+      ? String(localized: "I’ll use this Mac to control the other one.")
+      : String(localized: "I’ll control this Mac from my main Mac.")
   }
   var symbol: String { self == .main ? "laptopcomputer" : "macmini" }
   func canView(_ other: Role) -> Bool { self == .main && other == .secondary }
@@ -23,7 +27,7 @@ final class RoleButton: NSButton {
     title = role.title
     isBordered = false
     setButtonType(.momentaryChange)
-    setAccessibilityLabel(role.title + ". " + role.explanation)
+    setAccessibilityLabel(String(localized: "\(role.title). \(role.explanation)"))
     widthAnchor.constraint(equalToConstant: 380).isActive = true
     heightAnchor.constraint(equalToConstant: 84).isActive = true
   }

@@ -8,7 +8,7 @@ import SwiftUI
     super.init(
       contentRect: NSRect(origin: .zero, size: content.view.fittingSize),
       styleMask: [.titled, .closable], backing: .buffered, defer: false)
-    title = "Settings"
+    title = String(localized: "Settings")
     contentViewController = content
     collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
     isReleasedWhenClosed = false
@@ -26,9 +26,13 @@ private struct SettingsView: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 20) {
       VStack(spacing: 10) {
-        visibility("Show in Dock", symbol: "dock.rectangle", isOn: $appearance.showInDock)
+        visibility(
+          String(localized: "Show in Dock"), symbol: "dock.rectangle",
+          isOn: $appearance.showInDock)
         Divider()
-        visibility("Show in menu bar", symbol: "menubar.rectangle", isOn: $appearance.showInMenuBar)
+        visibility(
+          String(localized: "Show in menu bar"), symbol: "menubar.rectangle",
+          isOn: $appearance.showInMenuBar)
       }
       .padding(.horizontal, 14)
       .padding(.vertical, 12)
@@ -37,11 +41,15 @@ private struct SettingsView: View {
 
       VStack(alignment: .leading, spacing: 10) {
         HStack {
-          Text("Dock Icon").font(.headline)
+          Text(String(localized: "Dock Icon")).font(.headline)
           Spacer()
-          Toggle("Match paired Mac", isOn: $appearance.automatic)
+          Toggle(String(localized: "Match paired Mac"), isOn: $appearance.automatic)
             .toggleStyle(.checkbox)
-            .help("Use the other Mac’s icon automatically. Choose any icon below to keep it fixed.")
+            .help(
+              String(
+                localized:
+                  "Use the other Mac’s icon automatically. Choose any icon below to keep it fixed.")
+            )
         }
         .frame(minHeight: 20)
         HStack(spacing: 6) {
@@ -52,18 +60,22 @@ private struct SettingsView: View {
           }
         }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Dock Icon")
+        .accessibilityLabel(String(localized: "Dock Icon"))
       }
 
       if appearance.bothHidden {
         HStack {
-          Text("Reopen Direct Screen Sharing from Finder or Spotlight to return to Settings.")
-            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+          Text(
+            String(
+              localized:
+                "Reopen Direct Screen Sharing from Finder or Spotlight to return to Settings.")
+          )
+          .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
           Spacer(minLength: 14)
-          Button("Show Window", action: openWindow)
+          Button(String(localized: "Show Window"), action: openWindow)
         }
       } else if !appearance.showInDock {
-        Text("Your icon will appear when you turn on Show in Dock.")
+        Text(String(localized: "Your icon will appear when you turn on Show in Dock."))
           .font(.callout).foregroundStyle(.secondary)
       }
     }

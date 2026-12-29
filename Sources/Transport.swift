@@ -15,35 +15,13 @@ enum Fault: String, Error, LocalizedError {
   case invalid = "The received data failed validation. Start a new session."
   case unavailable = "This Mac couldn’t allocate the display buffers."
   case busy = "Another session is already listening."
-  var errorDescription: String? { rawValue }
+  var errorDescription: String? { NSLocalizedString(rawValue, comment: "Connection error") }
 }
 
 func randomData(_ count: Int) -> Data {
   var data = Data(count: count)
   data.withUnsafeMutableBytes { arc4random_buf($0.baseAddress!, count) }
   return data
-}
-
-func bridgeAddress() throws -> String {
-  var start: UnsafeMutablePointer<ifaddrs>?
-  guard getifaddrs(&start) == 0 else { throw Fault.bridge }
-  defer { freeifaddrs(start) }
-  var cur = start
-  while let p = cur {
-    let entry = p.pointee
-    cur = entry.ifa_next
-    if String(cString: entry.ifa_name) == "bridge0", let a = entry.ifa_addr,
-      a.pointee.sa_family == AF_INET
-    {
-      var buf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
-      if getnameinfo(
-        a, socklen_t(a.pointee.sa_len), &buf, socklen_t(buf.count), nil, 0, NI_NUMERICHOST) == 0
-      {
-        return String(cString: buf)
-      }
-    }
-  }
-  throw Fault.bridge
 }
 
 func address(_ ip: String, _ port: UInt16) throws -> sockaddr_in {
@@ -60,8 +38,10 @@ final class Wire {
   init(fd: Int32) { self.fd = fd }
   deinit { close(fd) }
   func stop() { shutdown(fd, SHUT_RDWR) }
-  static func connect(_ ip: String, listen: Bool) throws -> Wire {
-    let localIP = try bridgeAddress()
+  static func connect(on endpoint: BridgeEndpoint?, to peerIP: String? = nil) throws -> Wire {
+    // A change between discovery and setup invalidates the old beacon.
+    guard let endpoint, BridgeEndpoint.current() == endpoint else { throw Fault.bridge }
+    let localIP = endpoint.ip
     let sock = socket(AF_INET, SOCK_STREAM, 0)
     guard sock >= 0 else { throw Fault.bridge }
     var owns = true
@@ -72,19 +52,20 @@ final class Wire {
       throw Fault.bridge
     }
     setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &yes, 4)
-    var local = try address(localIP, listen ? 49379 : 0)
+    var local = try address(localIP, peerIP == nil ? 49379 : 0)
     let b = withUnsafePointer(to: &local) { p in
       p.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(sock, $0, 16) }
     }
     guard b == 0 else { throw Fault.busy }
-    if listen {
+    guard let peerIP else {
       guard Darwin.listen(sock, 2) == 0, fcntl(sock, F_SETFL, O_NONBLOCK) == 0 else {
         throw Fault.busy
       }
       owns = false
       return Wire(fd: sock)
     }
-    var peer = try address(ip, 49379)
+    var peer = try address(peerIP, 49379)
+    guard endpoint.accepts(peer.sin_addr) else { throw Fault.bridge }
     var seconds: UInt32 = 8
     setsockopt(sock, IPPROTO_TCP, TCP_CONNECTIONTIMEOUT, &seconds, 4)
     let result = withUnsafePointer(to: &peer) { p in

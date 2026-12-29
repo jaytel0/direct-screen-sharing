@@ -2,7 +2,7 @@ SHELL := /bin/bash
 export MACOSX_DEPLOYMENT_TARGET = 14.0
 APP := build/bundle
 SPARKLE := -F build/sparkle -framework Sparkle -Xlinker -rpath -Xlinker @executable_path/../Frameworks
-CORE := Sources/Pairing.swift Sources/Role.swift Sources/Discovery.swift Sources/Transport.swift Sources/Frames.swift Sources/ScreenTiles.swift Sources/Input.swift Sources/Shortcuts.swift Sources/Maintenance.swift
+CORE := Sources/Bridge.swift Sources/Pairing.swift Sources/Role.swift Sources/Discovery.swift Sources/Transport.swift Sources/Frames.swift Sources/ScreenTiles.swift Sources/Input.swift Sources/Shortcuts.swift Sources/Maintenance.swift
 DISPLAY := Sources/Performance.swift Sources/Presentation.swift
 DOCK_ICONS := $(addprefix Art/,StudioDisplay.png MacMini.png iMac.png MacBook.png)
 .PHONY: all test clean
@@ -19,9 +19,13 @@ build/Virtual.o: Sources/Virtual.m Sources/Virtual.h Sources/Tiles.h Makefile
 	@mkdir -p build
 	clang -target arm64-apple-macos14.0 -O2 -fobjc-arc -c $< -o $@
 
-build/app.stamp: build/Tiles.o build/Virtual.o build/sparkle/.verified Sources/* Info.plist Makefile Icon.swift Scripts/sign.sh $(DOCK_ICONS)
+build/app.stamp: build/Tiles.o build/Virtual.o build/sparkle/.verified Sources/* Resources/*.lproj/*.strings Info.plist Makefile Icon.swift Scripts/sign.sh $(DOCK_ICONS)
 	@mkdir -p "$(APP)/Contents/MacOS" "$(APP)/Contents/Resources"
 	swiftc -target arm64-apple-macos14.0 -swift-version 5 -whole-module-optimization -O -import-objc-header Sources/Virtual.h Sources/*.swift build/Virtual.o build/Tiles.o $(SPARKLE) -o "$(APP)/Contents/MacOS/DirectScreenSharing"
+	@set -e; for lang in Resources/*.lproj; do \
+		mkdir -p "$(APP)/Contents/$$lang"; \
+		cp "$$lang/Localizable.strings" "$$lang/InfoPlist.strings" "$(APP)/Contents/$$lang/"; \
+	done
 	cp Info.plist "$(APP)/Contents/"
 	swift Icon.swift
 	iconutil -c icns build/App.iconset -o "$(APP)/Contents/Resources/App.icns"

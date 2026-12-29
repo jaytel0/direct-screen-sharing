@@ -89,7 +89,7 @@ final class Discovery {
   var identity = Curve25519.KeyAgreement.PrivateKey()
   private var udp: Wire?
   private var listener: Wire?
-  private var ip = ""
+  private(set) var endpoint: BridgeEndpoint?
   private var lastSeen = Date.distantPast
   private var lastSent = Date.distantPast
   private var packet = Data()
@@ -99,15 +99,15 @@ final class Discovery {
   func reset() {
     listener = nil
     udp = nil
-    ip = ""
+    endpoint = nil
     peer = nil
   }
   func poll(_ role: Role, ready: Bool) throws {
-    guard let local = try? bridgeAddress() else {
+    guard let endpoint = BridgeEndpoint.current() else {
       reset()
       throw Fault.bridge
     }
-    if ip != local {
+    if self.endpoint != endpoint {
       reset()
       let sock = socket(AF_INET, SOCK_DGRAM, 0)
       guard sock >= 0 else { throw Fault.bridge }
@@ -124,9 +124,9 @@ final class Discovery {
       }
       guard result == 0 else { throw Fault.busy }
       publishedReady = nil
-      if role == .secondary { listener = try Wire.connect(local, listen: true) }
+      if role == .secondary { listener = try Wire.connect(on: endpoint) }
       udp = channel
-      ip = local
+      self.endpoint = endpoint
     }
     guard let udp else { return }
     if publishedReady != ready {
@@ -136,14 +136,8 @@ final class Discovery {
       lastSent = .distantPast
     }
     if Date().timeIntervalSince(lastSent) > 0.85 {
-      var dest = try address("255.255.255.255", 49378)
-      _ = packet.withUnsafeBytes { bytes in
-        withUnsafePointer(to: &dest) { p in
-          p.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-            sendto(udp.fd, bytes.baseAddress!, bytes.count, 0, $0, 16)
-          }
-        }
-      }
+      // A missed beacon is retried without tearing down an active TCP session.
+      try? endpoint.announce(packet, on: udp.fd)
       lastSent = Date()
     }
     for _ in 0..<16 {
@@ -156,7 +150,7 @@ final class Discovery {
         }
       }
       if n < 0 { break }
-      guard n < 1024, a.sin_port == UInt16(49378).bigEndian,
+      guard n < 1024, a.sin_port == UInt16(49378).bigEndian, endpoint.accepts(a.sin_addr),
         let hello = try? JSONDecoder().decode(Beacon.self, from: Data(buf.prefix(n))), hello.valid,
         hello.key != identity.publicKey.rawRepresentation
       else { continue }
@@ -165,7 +159,6 @@ final class Discovery {
         continue
       }
       let address = String(cString: source)
-      guard address != local else { continue }
       peer = Peer(ip: address, info: hello)
       lastSeen = Date()
     }
