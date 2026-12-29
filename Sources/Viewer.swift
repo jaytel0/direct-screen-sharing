@@ -10,6 +10,9 @@ final class Surface: NSView {
   var canControl = false
   var dockClick = DockClick()
   var buttons = Set<Int>()
+  var menuDepth = 0
+  private var keys = ShortcutKeys()
+  private var sentPress = false
   var resuming = false
   var imageRect = CGRect.zero
   var lastSize = CGSize.zero
@@ -106,6 +109,7 @@ final class Surface: NSView {
     if m.kind == .up, m.button == 0, active.tileRate != nil {
       m.dockClick = UInt16.random(in: .min ... .max)
     }
+    if m.kind == .keyDown || m.kind == .flags || m.kind == .down { sentPress = true }
     dockClick.observe(m)
     events.async { [m] in
       do { try active.send(JSONEncoder().encode(m)) } catch {
@@ -113,24 +117,55 @@ final class Surface: NSView {
       }
     }
   }
+  func releaseInput() {
+    keys.reset()
+    buttons.removeAll()
+    guard sentPress else { return }
+    sentPress = false
+    send(Input(kind: .release))
+  }
+
+  var focus: ShortcutFocus? {
+    guard let window else { return nil }
+    let app = Controller.shared
+    return ShortcutFocus(
+      control: canControl && session != nil && app.active === session
+        && window.contentView === self,
+      activeApp: NSApp.isActive, keyWindow: window.isKeyWindow && NSApp.keyWindow === window,
+      activeSpace: window.isOnActiveSpace,
+      visible: window.isVisible && !window.isMiniaturized
+        && window.occlusionState.contains(.visible),
+      blocked: app.waiting || app.sleeping || app.hiddenViewer || window.attachedSheet != nil
+        || NSApp.modalWindow != nil || menuDepth > 0)
+  }
+
   func input(_ e: NSEvent) -> NSEvent? {
-    guard canControl, e.window == window else { return e }
+    guard canControl, let window, e.window === window else { return e }
     var m = Input(kind: .move)
     switch e.type {
     case .keyDown, .keyUp, .flagsChanged:
-      guard window?.isKeyWindow == true else { return e }
-      if Appearance.isSettingsShortcut(e) { return e }
-      if e.modifierFlags.contains(.command)
-        && ([12, 13].contains(e.keyCode) || (e.keyCode == 3 && e.modifierFlags.contains(.control)))
-      {
+      guard focus?.acceptsInput == true, window.firstResponder === self else {
+        releaseInput()
         return e
       }
       m.kind = e.type == .flagsChanged ? .flags : (e.type == .keyDown ? .keyDown : .keyUp)
       m.key = e.keyCode
       if e.type == .keyDown { m.repeated = e.isARepeat }
+      if m.kind != .flags {
+        let forward = keys.claim(
+          m.kind, key: m.key, repeated: m.repeated,
+          start: !Appearance.isSettingsShortcut(e)
+            && !ViewerShortcuts.staysLocal(m.key, e.modifierFlags))
+        // Don't start an app shortcut from a repeat after a focus change.
+        guard forward else { return m.repeated ? nil : e }
+      }
     case .mouseMoved, .leftMouseDown, .leftMouseUp, .leftMouseDragged, .rightMouseDown,
       .rightMouseUp, .rightMouseDragged, .otherMouseDown, .otherMouseUp, .otherMouseDragged,
       .scrollWheel:
+      guard let focus, focus.control, focus.activeSpace, focus.visible, !focus.blocked else {
+        releaseInput()
+        return e
+      }
       let p = convert(e.locationInWindow, from: nil)
       guard imageRect.width > 0, imageRect.height > 0 else { return e }
       let scrolling = e.type == .scrollWheel
@@ -146,15 +181,21 @@ final class Surface: NSView {
         m.dy = e.deltaY
         switch e.type {
         case .leftMouseDown, .rightMouseDown, .otherMouseDown:
-          window?.makeKeyAndOrderFront(nil)
+          // The local monitor consumes the click before AppKit can focus us.
+          if !NSApp.isActive { NSApp.activate() }
+          window.makeKeyAndOrderFront(nil)
+          window.makeFirstResponder(self)
           buttons.insert(button)
           m.kind = .down
           m.clicks = min(32, e.clickCount)
         case .leftMouseUp, .rightMouseUp, .otherMouseUp:
-          buttons.remove(button)
+          guard buttons.remove(button) != nil else { return e }
           m.kind = .up
           m.clicks = min(32, e.clickCount)
-        case .leftMouseDragged, .rightMouseDragged, .otherMouseDragged: m.kind = .drag
+        case .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
+          // Focus loss already released the drag on the other Mac.
+          guard buttons.contains(button) else { return e }
+          m.kind = .drag
         default: break
         }
       }
@@ -187,6 +228,7 @@ final class Viewer: NSObject, NSWindowDelegate {
     surface.resuming = window != nil
     surface.session = session
     surface.canControl = control
+    win.backgroundColor = .black
     win.title =
       control
       ? "Direct Screen Sharing"
@@ -197,16 +239,63 @@ final class Viewer: NSObject, NSWindowDelegate {
     win.isReleasedWhenClosed = false
     win.delegate = self
     win.acceptsMouseMovedEvents = true
-    if window == nil { win.center() }
-    monitor = NSEvent.addLocalMonitorForEvents(matching: .any) { [weak self] e in
+    // AppKit can center on the built-in screen after a display change.
+    // Place a fresh window in the target's global coordinates before it
+    // enters full screen. Keep the user's Space on a session reconnect.
+    if window == nil, let screen = Self.targetScreen {
+      let area = screen.visibleFrame
+      let frame = win.frame
+      win.setFrameOrigin(
+        NSPoint(
+          x: (area.midX - frame.width / 2).rounded(),
+          y: (area.midY - frame.height / 2).rounded()))
+    }
+    guard control else {
+      surface.start()
+      return
+    }
+    let forwarded: NSEvent.EventTypeMask = [
+      .keyDown, .keyUp, .flagsChanged, .mouseMoved, .scrollWheel,
+      .leftMouseDown, .leftMouseUp, .leftMouseDragged, .rightMouseDown, .rightMouseUp,
+      .rightMouseDragged, .otherMouseDown, .otherMouseUp, .otherMouseDragged,
+    ]
+    monitor = NSEvent.addLocalMonitorForEvents(matching: forwarded) { [weak self] e in
       guard let self else { return e }
       return self.surface.input(e)
     }
+    let center = NotificationCenter.default
+    center.addObserver(
+      self, selector: #selector(menuOpened), name: NSMenu.didBeginTrackingNotification, object: nil)
+    center.addObserver(
+      self, selector: #selector(menuClosed), name: NSMenu.didEndTrackingNotification, object: nil)
+    NSWorkspace.shared.notificationCenter.addObserver(
+      self, selector: #selector(refreshFocus), name: NSWorkspace.activeSpaceDidChangeNotification,
+      object: nil)
     surface.start()
   }
-  func windowDidResignKey(_ note: Notification) {
-    surface.buttons.removeAll()
-    surface.send(Input(kind: .release))
+
+  @objc private func menuOpened() {
+    surface.menuDepth += 1
+    surface.releaseInput()
+  }
+  @objc private func menuClosed() {
+    surface.menuDepth = max(0, surface.menuDepth - 1)
+    restoreKeyboardFocus()
+  }
+
+  func restoreKeyboardFocus() {
+    guard surface.focus?.acceptsInput == true else { return }
+    if win.firstResponder !== surface { win.makeFirstResponder(surface) }
+  }
+  func windowDidBecomeKey(_ note: Notification) { restoreKeyboardFocus() }
+  func windowDidResignKey(_ note: Notification) { surface.releaseInput() }
+  func windowDidChangeOcclusionState(_ note: Notification) { refreshFocus(note) }
+  @objc private func refreshFocus(_ note: Notification) {
+    if surface.focus?.acceptsInput == true {
+      restoreKeyboardFocus()
+    } else {
+      surface.releaseInput()
+    }
   }
   func windowWillEnterFullScreen(_ note: Notification) { changingMode = true }
   func windowWillExitFullScreen(_ note: Notification) { changingMode = true }
@@ -219,10 +308,12 @@ final class Viewer: NSObject, NSWindowDelegate {
     let app = Controller.shared
     guard app.viewer === self, !app.hiddenViewer, win.isVisible else { return }
     app.viewerMode.completed(fullscreen: fullscreen)
+    restoreKeyboardFocus()
   }
   func windowDidMiniaturize(_ note: Notification) { surface.presenter?.resize(nil) }
   func windowDidDeminiaturize(_ note: Notification) { surface.updateViewport() }
   func reportActivity(away: Bool) {
+    if away { surface.releaseInput() }
     guard let session = surface.session, session.tileRate != nil else { return }
     let now = ProcessInfo.processInfo.systemUptime
     guard reportedAway != away || now - lastReport >= 5 else { return }
@@ -235,6 +326,8 @@ final class Viewer: NSObject, NSWindowDelegate {
     }
   }
   func stop(keepingWindow: Bool = false) {
+    NotificationCenter.default.removeObserver(self)
+    NSWorkspace.shared.notificationCenter.removeObserver(self)
     if let monitor { NSEvent.removeMonitor(monitor) }
     win.delegate = nil
     surface.presenter?.stop()
@@ -242,6 +335,7 @@ final class Viewer: NSObject, NSWindowDelegate {
     if !keepingWindow { win.close() }
   }
   func windowShouldClose(_ sender: NSWindow) -> Bool {
+    surface.releaseInput()
     Controller.shared.hiddenViewer = true
     surface.presenter?.resize(nil)
     sender.orderOut(nil)

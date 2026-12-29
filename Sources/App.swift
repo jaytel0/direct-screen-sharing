@@ -480,7 +480,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
       if configuring && pairing != nil { window.makeKeyAndOrderFront(nil) }
     }
   }
-  func applicationDidBecomeActive(_ note: Notification) { refreshAccess() }
+  func applicationDidBecomeActive(_ note: Notification) {
+    refreshAccess()
+    viewer?.restoreKeyboardFocus()
+  }
+  func applicationDidResignActive(_ note: Notification) { viewer?.surface.releaseInput() }
   // A manual launch is also the way back into Settings with both icons hidden.
   // Keep login and update launches quiet.
   @MainActor private var userOpenedApp: Bool {

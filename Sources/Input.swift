@@ -103,8 +103,60 @@ struct DockClick {
   }
 }
 
+// Video acknowledgements and input share a socket. Let the reader process
+// replies while the main queue is busy posting a short burst of events.
+// The single reader waits for capacity instead of dropping a key or gesture.
+final class InputDelivery {
+  private let queue: DispatchQueue
+  private let capacity: DispatchSemaphore
+
+  init(queue: DispatchQueue = .main, limit: Int = 8) {
+    precondition(limit > 0)
+    self.queue = queue
+    capacity = DispatchSemaphore(value: limit)
+  }
+
+  func enqueue(_ apply: @escaping () -> Void) {
+    capacity.wait()
+    queue.async { [capacity] in
+      defer { capacity.signal() }
+      apply()
+    }
+  }
+}
+
+// If a shortcut changes Spaces, the viewer may never get the physical
+// modifier-up event. Release only modifiers we actually posted on this Mac.
+struct HeldModifiers {
+  private static let flags: [UInt16: CGEventFlags] = [
+    54: .maskCommand, 55: .maskCommand, 56: .maskShift, 60: .maskShift,
+    58: .maskAlternate, 61: .maskAlternate, 59: .maskControl, 62: .maskControl,
+    63: .maskSecondaryFn,
+  ]
+  private var held: [UInt16] = []
+
+  mutating func observe(_ input: Input) {
+    guard input.kind == .flags, let flag = Self.flags[input.key] else { return }
+    if CGEventFlags(rawValue: input.flags).contains(flag) {
+      if !held.contains(input.key) { held.append(input.key) }
+    } else {
+      held.removeAll { Self.flags[$0] == flag }
+    }
+  }
+
+  mutating func release() -> [Input] {
+    var events: [Input] = []
+    while let key = held.popLast() {
+      let remaining = held.reduce(CGEventFlags()) { $0.union(Self.flags[$1] ?? []) }
+      events.append(Input(kind: .flags, key: key, flags: remaining.rawValue))
+    }
+    return events
+  }
+}
+
 final class Control {
   var keys = Set<UInt16>(), buttons = [UInt32: Input]()
+  private var modifiers = HeldModifiers()
   var dockClick = DockClick()
   func apply(_ message: Input, to bounds: CGRect) {
     if message.kind == .release {
@@ -116,6 +168,7 @@ final class Control {
     switch message.kind {
     case .keyDown: keys.insert(message.key)
     case .keyUp: keys.remove(message.key)
+    case .flags: modifiers.observe(message)
     case .down, .drag: buttons[message.button] = message
     case .up: buttons.removeValue(forKey: message.button)
     default: break
@@ -129,6 +182,9 @@ final class Control {
       m.kind = .up
       m.flags = 0
       m.event(in: bounds)?.post(tap: .cghidEventTap)
+    }
+    for release in modifiers.release() {
+      release.event(in: bounds)?.post(tap: .cghidEventTap)
     }
     keys.removeAll()
     buttons.removeAll()

@@ -21,6 +21,8 @@ Switching back from the shared Dock requires keyboard and mouse control and vers
 
 You can also swipe between desktops or use Mission Control. Press **Control-Command-F** to toggle full screen. The app remembers your choice.
 
+Click inside the shared desktop to type on the other Mac. Switching apps or Spaces, opening a local menu, or putting the display to sleep releases any held keys and mouse buttons. **Command-C** and **Command-V** use the focused Mac’s clipboard. Direct Screen Sharing keeps the two clipboards separate.
+
 Both Macs open the app at login and reconnect automatically. If the cable disconnects, the app covers the remote desktop and holds its Space for up to two minutes while the connection recovers.
 
 | To | How |
@@ -95,6 +97,6 @@ Rebuilding an ad hoc copy can change its code signature. If macOS asks for a per
 
 Run the capture and display tests from a terminal with Screen Recording access, one at a time on a Mac without an active Direct 5K virtual display. Each test captures only its own window and stores no images.
 
-The display test counts distinct display timestamps and reports the median and 95th-percentile delay from a ready frame to that timestamp. It checks color, orientation and the last image after restoring and resizing the window. Physical panel response and the time from a mouse click to a ready image are outside this measurement.
+The display test counts distinct display timestamps and reports the median and 95th-percentile delay from a ready frame to that timestamp. It checks that the top, middle and bottom of each image show the same frame number. It also checks color, orientation and the last image after restoring and resizing the window. Physical panel response and the time from a mouse click to a ready image are outside this measurement.
 
 [Publishing instructions](../Release/README.md) · [MIT license](../LICENSE)

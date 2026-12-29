@@ -71,7 +71,8 @@ enum {
   // The widest comparison starts at x + 207 and spans 24 pixels.
   LandmarkWidth = 232,
   LandmarkHeight = 209,
-  SearchPasses = 8
+  SearchPasses = 8,
+  WideSearchMinimum = 24
 };
 
 // Flat two-color patterns can match at dozens of offsets. Avoid accepting
@@ -229,23 +230,21 @@ static inline bool contrast(const uint8_t *p) {
   }
   return false;
 }
+
+// A coprime stride visits the whole grid before repeating.
+static inline int sampleTile(int i) { return (i * 487 + 939) % (Rows * Columns); }
+
 static Motion translation(DSSImage now, DSSImage old, const uint64_t *dirty,
-                          int *table, Motion hint) {
+                          int area, int *table, Motion hint) {
   Motion none = {0};
-  if (!old.pixels)
-    return none;
-  int area = 0;
-  for (int i = 0; i < Rows; ++i)
-    area += __builtin_popcountll(dirty[i] & columnMask);
-  if (area < 8)
+  if (!old.pixels || area < 8)
     return none;
 
-  // A coprime stride walks the entire grid before repeating. Each 32x4
-  // sample fits inside its tile, including the last row and column.
+  // Each 32x4 sample fits inside its tile, including the last row and column.
   Votes votes = {0};
   int examined = 0;
   for (int i = 0; i < Rows * Columns && votes.count < SampleLimit; ++i) {
-    int id = (i * 487 + 939) % (Rows * Columns);
+    int id = sampleTile(i);
     int col = id % Columns, row = id / Columns;
     if (!(dirty[row] & (1ULL << col)))
       continue;
@@ -312,10 +311,13 @@ static Motion translation(DSSImage now, DSSImage old, const uint64_t *dirty,
   next:;
   }
 
-  // If every probe changed substantially and neither search found
-  // consistent motion, skip the expensive sweep through unrelated images.
-  if (area < 24 || (!votes.score && votes.count == SampleLimit &&
-                    examined == SampleLimit && probes == 8))
+  // A scene cut or a video can change almost every sample. Small static
+  // borders used to force the full landmark sweep even when all eight
+  // probes failed. Keep searching for any motion hint or sparse pattern.
+  const bool noMatch = votes.count == SampleLimit && !votes.score &&
+                       !votes.best.dx && !votes.best.dy;
+  if (area < WideSearchMinimum ||
+      (noMatch && examined <= SampleLimit * 5 / 4 && probes == 8))
     return votes.best;
   memset(table, 0, Entries * sizeof(*table));
   for (int y = 81; y <= Height - LandmarkHeight; y += 157) {
@@ -357,7 +359,11 @@ static Motion translation(DSSImage now, DSSImage old, const uint64_t *dirty,
           return votes.best;
       }
     }
-    if (votes.score * 20 > votes.count * 13)
+    // After probing two lines out of eight across the whole desktop, stop
+    // searching dense animations if even these wide landmarks found no
+    // motion. Copies are still verified exactly by the encoder below.
+    if (votes.score * 20 > votes.count * 13 ||
+        (pass == 1 && noMatch && !votes.score))
       break;
   }
   return votes.best;
@@ -469,6 +475,8 @@ typedef struct {
 struct DSSTiles {
   DSSImage image, previous;
   const uint64_t *dirty;
+  uint64_t changed[Rows];
+  uint8_t firstLine[Rows][Columns];
   Motion shift;
   bool predict;
   int table[Entries];
@@ -501,8 +509,8 @@ void DSSFreeTiles(DSSTiles *t) {
 // Trim matching rows and columns. Most caret changes fit in a few hundred
 // bytes. This also isolates the moving part of a tile at the edge of a window.
 static bool trim(Record *r, const uint8_t *a, size_t sa, const uint8_t *b,
-                 size_t sb) {
-  int y = 0, bottom = H, left = W, right = 0;
+                 size_t sb, int y) {
+  int bottom = H, left = W, right = 0;
   while (y < H && !memcmp(a + y * sa, b + y * sb, W * 4))
     y++;
   if (y == H)
@@ -553,13 +561,42 @@ static size_t prediction(Lane *lane, uint8_t *out, const uint8_t *src,
                                    lane->scratch, COMPRESSION_LZ4_RAW);
 }
 
+// Reported damage is often a whole window or the whole screen for one caret.
+// Keep only the tiles whose pixels differ, so the motion search and the
+// encoder both see the real change. Read each line once, in memory order.
+static void compareRow(void *context, size_t row) {
+  DSSTiles *t = context;
+  DSSImage now = t->image, old = t->previous;
+  const uint64_t dirty = t->dirty[row] & columnMask;
+  uint64_t changed = 0;
+  for (int j = 0; j < H && changed != dirty; ++j) {
+    const uint8_t *a = at(now, 0, (int)row * H + j);
+    const uint8_t *b = at(old, 0, (int)row * H + j);
+    // Once a tile differs, skip it on all remaining scanlines. Rechecking
+    // the whole width first would also reread the prefix on each mismatch.
+    if (!changed && dirty == columnMask && !memcmp(a, b, Pitch))
+      continue;
+    for (uint64_t rest = dirty & ~changed; rest; rest &= rest - 1) {
+      int col = __builtin_ctzll(rest);
+      if (memcmp(a + col * W * 4, b + col * W * 4, W * 4)) {
+        t->firstLine[row][col] = j;
+        changed |= 1ULL << col;
+      }
+    }
+  }
+  t->changed[row] = changed;
+}
+
 static void encodeRow(void *context, size_t row) {
   DSSTiles *t = context;
   Lane *lane = &t->lanes[row];
   size_t size = 0;
   DSSImage now = t->image, old = t->previous;
   const int dx = t->shift.dx, dy = t->shift.dy;
-  if (old.pixels && now.pitch == Pitch && old.pitch == Pitch &&
+  // The direct motion path skips compareRow. Discard unchanged bands in
+  // one contiguous read before checking individual shifted tiles.
+  if (old.pixels && t->dirty != t->changed && now.pitch == Pitch &&
+      old.pitch == Pitch &&
       (t->dirty[row] & columnMask) == columnMask &&
       !memcmp(at(now, 0, row * H), at(old, 0, row * H), Pitch * H)) {
     lane->size = 0;
@@ -581,7 +618,9 @@ static void encodeRow(void *context, size_t row) {
         size += sizeof(record);
         continue;
       }
-      if (!trim(&record, src, now.pitch, at(old, x, y), old.pitch))
+      // The preliminary scan has already proved the preceding lines equal.
+      int first = t->dirty == t->changed ? t->firstLine[row][col] : 0;
+      if (!trim(&record, src, now.pitch, at(old, x, y), old.pitch, first))
         continue;
       x += record.x;
       y += record.y;
@@ -637,6 +676,43 @@ static void applyRows(uint64_t rows, void *context,
   }
 }
 
+typedef struct {
+  uint64_t rows;
+  int tiles;
+} Damage;
+
+static Damage damage(const uint64_t *masks) {
+  Damage result = {0};
+  for (int i = 0; i < Rows; i++) {
+    uint64_t mask = masks[i] & columnMask;
+    if (mask) {
+      result.rows |= 1ULL << i;
+      result.tiles += __builtin_popcountll(mask);
+    }
+  }
+  return result;
+}
+
+// Sample at most 4 KiB per surface. During a drag or scroll, six changed
+// samples are enough to try motion directly. After a pause require at least
+// 80% of the grid samples to change, so a small video still gets a tighter
+// search area. Both paths verify every copy against the actual pixels.
+static bool widespreadChanges(DSSImage now, DSSImage old,
+                              const uint64_t *dirty, Motion shift) {
+  const int threshold = (shift.dx || shift.dy) ? 6 : 52;
+  int changes = 0;
+  for (int i = 0; i < 64; i++) {
+    int id = sampleTile(i);
+    int col = id % Columns, row = id / Columns;
+    if (!(dirty[row] & (1ULL << col)))
+      continue;
+    int x = col * W + W / 2, y = row * H + H / 2;
+    if (memcmp(at(now, x, y), at(old, x, y), 64) && ++changes >= threshold)
+      return true;
+  }
+  return false;
+}
+
 size_t DSSEncode(DSSTiles *t, DSSImage image, DSSImage previous,
                  const uint64_t *dirty, const void **output) {
   if (!t || !dirty || !output || !image.pixels || image.pitch < Pitch ||
@@ -645,12 +721,19 @@ size_t DSSEncode(DSSTiles *t, DSSImage image, DSSImage previous,
   t->image = image;
   t->previous = previous;
   t->dirty = dirty;
-  t->shift = translation(image, previous, dirty, t->table, t->shift);
+  Damage work = damage(dirty);
+  // Precise damage below the wide search threshold is cheaper to trim once.
+  if (previous.pixels && work.tiles >= WideSearchMinimum &&
+      !widespreadChanges(image, previous, dirty, t->shift)) {
+    memset(t->changed, 0, sizeof(t->changed));
+    applyRows(work.rows, t, compareRow);
+    t->dirty = t->changed;
+    work = damage(t->changed);
+  }
+  uint64_t rows = previous.pixels ? work.rows : (1ULL << Rows) - 1;
+  t->shift = translation(image, previous, t->dirty, work.tiles, t->table,
+                         t->shift);
   memcpy(t->packet, &t->shift, sizeof(Motion));
-  uint64_t rows = 0;
-  for (int i = 0; i < Rows; i++)
-    if (!previous.pixels || (dirty[i] & columnMask))
-      rows |= 1ULL << i;
   applyRows(rows, t, encodeRow);
   t->image = t->previous = (DSSImage){0};
   t->dirty = NULL;
@@ -695,6 +778,18 @@ static void decodeRow(void *context, size_t row) {
     if (d->rows[row].changes & bit) {
       memcpy(&r, p, sizeof(Record));
       p += sizeof(Record);
+    } else {
+      // A 5K width sweep favored scanline copies from 12 KiB per line
+      // and fixed-size tile copies for shorter spans. Mask off a new
+      // slot's unused high bits and stop at any record, even a partial one.
+      uint64_t staleOnly = d->stale[row] & ~d->rows[row].changes & columnMask;
+      // Columns < 64 guarantees at least one set bit in this complement.
+      int run = __builtin_ctzll(~(staleOnly >> col));
+      if (run >= 24) {
+        copyRect(d->out + start, Pitch, d->previous + start, Pitch, run * W, H);
+        col += run - 1;
+        continue;
+      }
     }
     if ((d->stale[row] & bit) && (r.w < W || r.h < H))
       copyRect(d->out + start, Pitch, d->previous + start, Pitch, W, H);

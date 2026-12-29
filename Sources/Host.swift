@@ -219,6 +219,8 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
     transmitRate.mark(size: packet.count, started: start)
   }
   func inputs() {
+    let delivery = InputDelivery()
+    let decoder = JSONDecoder()
     do {
       while true {
         let packet = try session.receive(limit: 2048)
@@ -237,11 +239,11 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
           continue
         }
         guard controlEnabled else { continue }
-        let m = try JSONDecoder().decode(Input.self, from: packet)
+        let m = try decoder.decode(Input.self, from: packet)
         guard m.valid else { throw Fault.invalid }
-        DispatchQueue.main.sync {
-          guard Controller.shared.active === self.session, self.stream != nil, AXIsProcessTrusted(),
-            CGDisplayIsActive(self.display) != 0
+        delivery.enqueue { [weak self] in
+          guard let self, Controller.shared.active === self.session, self.stream != nil,
+            AXIsProcessTrusted(), CGDisplayIsActive(self.display) != 0
           else { return }
           self.control.apply(m, to: CGDisplayBounds(self.display))
         }
